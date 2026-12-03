@@ -101,6 +101,30 @@ static int parse_size(const char *s, unsigned long long *out)
     return 0;
 }
 
+static int set_threads(const char *s)
+{
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, 10);
+    if (end == s || *end != '\0' || v < 1 || v > UF2_MAXTHREADS) {
+        error("%s: threads must be 1..%u\n", g_prog, (unsigned)UF2_MAXTHREADS);
+        return -1;
+    }
+    g_threads = (unsigned)v;
+    return 0;
+}
+
+static int set_level(const char *s)
+{
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || *end != '\0' || v < 1 || v > UF2_maxCLevel()) {
+        error("%s: level must be 1..%d\n", g_prog, UF2_maxCLevel());
+        return -1;
+    }
+    g_level = (int)v;
+    return 0;
+}
+
 /* ---- files ---------------------------------------------------------- */
 
 static int read_file(const char *path, unsigned char **data, size_t *size)
@@ -564,9 +588,10 @@ static int cmd_list(const char *path)
     if (stat(path, &st) != 0) { error("%s: %s: %s\n", g_prog, path, strerror(errno)); return -1; }
     if (S_ISDIR(st.st_mode)) { error("%s: %s: is a directory\n", g_prog, path); return -1; }
     if (read_file(path, &d, &n) != 0) return -1;
+    int ours = strcmp(format_of(d, n), "unknown") != 0;
     describe(path, d, n, (size_t)st.st_size);
     free(d);
-    return 0;
+    return ours ? 0 : -1;
 }
 
 static int cmd_info(const char *path)
@@ -698,21 +723,54 @@ static int parse_common(int argc, char **argv, const char **cmd,
                 continue;
             }
             if (strncmp(a, "-th", 3) == 0) {
-                if (a[3] == '=') g_threads = (unsigned)strtoul(a + 4, NULL, 10);
+                const char *v;
+                if (a[3] == '=') v = a + 4;
                 else if (a[3] != '\0') { error("%s: use '-th N' or '--threads=N'\n", g_prog); return -1; }
-                else if (i + 1 < argc) g_threads = (unsigned)strtoul(argv[++i], NULL, 10);
+                else if (i + 1 < argc) v = argv[++i];
                 else { error("%s: -th needs a number\n", g_prog); return -1; }
-                if (g_threads == 0) g_threads = 1;
+                if (set_threads(v) != 0) return -1;
                 continue;
             }
-            if (strncmp(a, "--threads=", 10) == 0) { g_threads = (unsigned)strtoul(a + 10, NULL, 10); if (!g_threads) g_threads = 1; continue; }
-            if (strncmp(a, "--level=", 8) == 0) { g_level = atoi(a + 8); continue; }
+            if (strncmp(a, "--threads=", 10) == 0) { if (set_threads(a + 10) != 0) return -1; continue; }
+            if (strcmp(a, "--threads") == 0) {
+                if (i + 1 >= argc) { error("%s: --threads needs a number\n", g_prog); return -1; }
+                if (set_threads(argv[++i]) != 0) return -1;
+                continue;
+            }
+            if (strncmp(a, "--level=", 8) == 0) { if (set_level(a + 8) != 0) return -1; continue; }
+            if (strcmp(a, "--level") == 0) {
+                if (i + 1 >= argc) { error("%s: --level needs a number\n", g_prog); return -1; }
+                if (set_level(argv[++i]) != 0) return -1;
+                continue;
+            }
             if (strncmp(a, "--color=", 8) == 0) {
                 const char *v = a + 8;
                 g_color = strcmp(v, "always") == 0 ? 2 : strcmp(v, "never") == 0 ? 0 : 1;
                 continue;
             }
+            if (strcmp(a, "--color") == 0) {
+                if (i + 1 >= argc) { error("%s: --color needs auto, always or never\n", g_prog); return -1; }
+                const char *v = argv[++i];
+                g_color = strcmp(v, "always") == 0 ? 2 : strcmp(v, "never") == 0 ? 0 : 1;
+                continue;
+            }
             if (strncmp(a, "--progress=", 11) == 0) continue; /* accepted; per-file lines only for now */
+            if (strcmp(a, "--progress") == 0) {
+                if (i + 1 >= argc) { error("%s: --progress needs a value\n", g_prog); return -1; }
+                i++;
+                continue;
+            }
+            if (strcmp(a, "--output-dir") == 0) {
+                if (i + 1 >= argc) { error("%s: --output-dir needs a path\n", g_prog); return -1; }
+                g_output_dir = argv[++i];
+                continue;
+            }
+            if (strcmp(a, "--max-output") == 0 || strcmp(a, "--max-memory") == 0) {
+                if (i + 1 >= argc) { error("%s: %s needs a size\n", g_prog, a); return -1; }
+                if (parse_size(argv[++i], &g_max_output) != 0) { error("%s: bad %s\n", g_prog, a); return -1; }
+                if (g_max_output == 0) g_max_output = ULLONG_MAX;
+                continue;
+            }
             error("%s: unknown option: %s\n", g_prog, a);
             return -1;
         }
@@ -736,6 +794,25 @@ int main(int argc, char **argv)
     if (argc < 2) { usage(stderr); return 2; }
     if (parse_common(argc, argv, &cmd, &inputs, &n_inputs) != 0) return 2;
     if (!cmd) { usage(stderr); return 2; }
+
+    if (g_output && g_output_dir) {
+        error("%s: -o and --output-dir are exclusive\n", g_prog);
+        free(inputs);
+        return 2;
+    }
+    if (g_output && g_stdout) {
+        error("%s: -o and --stdout are exclusive\n", g_prog);
+        free(inputs);
+        return 2;
+    }
+    if (g_output_dir) {
+        struct stat st;
+        if (stat(g_output_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            error("%s: --output-dir: %s: not a directory\n", g_prog, g_output_dir);
+            free(inputs);
+            return 2;
+        }
+    }
 
     if (strcmp(cmd, "selftest") == 0) { free(inputs); return cmd_selftest() == 0 ? 0 : 3; }
 

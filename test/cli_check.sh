@@ -45,5 +45,12 @@ run "$B" a -th4 f.txt && bad "-th4 accepted" || ok "-th4 refused"
 
 printf 'not a stream' > junk
 "$B" info junk >/dev/null 2>&1 && ok "info on a foreign file exits 0" || bad "info on a foreign file"
+"$B" list junk >/dev/null 2>&1 && bad "list on a foreign file exits 0" || ok "list on a foreign file exits 1"
+
+"$B" a --threads 999999 f.txt >/dev/null 2>&1 && bad "--threads out of range accepted" || ok "--threads out of range refused"
+"$B" a --level 0 f.txt >/dev/null 2>&1 && bad "--level 0 accepted" || ok "--level 0 refused"
+"$B" a --level 12 f.txt >/dev/null 2>&1 && bad "--level 12 accepted" || ok "--level 12 refused"
+"$B" a --output-dir=/no/such/dir f.txt >/dev/null 2>&1 && bad "missing --output-dir accepted" || ok "missing --output-dir refused"
+"$B" a -o x -o y --output-dir=. f.txt >/dev/null 2>&1 && bad "-o with --output-dir accepted" || ok "-o with --output-dir refused"
 
 [ "$fail" -eq 0 ] && { echo "all CLI checks passed"; exit 0; } || { echo "CLI checks FAILED"; exit 1; }

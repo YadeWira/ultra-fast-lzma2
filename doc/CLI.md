@@ -15,7 +15,7 @@ POSIX only for now; the Windows build of the CLI is a later step.
 | `uflzma2 a FILE...` | compress; `FILE` becomes `FILE.uf2`, or `FILE.xz` with `--xz` |
 | `uflzma2 x FILE...` | decompress; `FILE.uf2`/`FILE.xz` becomes `FILE` |
 | `uflzma2 t FILE...` | decode and verify in memory; write nothing |
-| `uflzma2 list FILE...` | one line per file: format, check, size |
+| `uflzma2 list FILE...` | one line per file: format, check, size; a file that is not ours exits 1 |
 | `uflzma2 info FILE...` | describe the container header; a foreign file says "not ours" and exits 0 |
 | `uflzma2 bench FILE...` | three runs each way, best time, MB/s |
 | `uflzma2 selftest` | round trips at levels 1, 6, 10 and 11, native and .xz |
@@ -64,7 +64,7 @@ ends option parsing.
 | code | when |
 |---|---|
 | 0 | everything went through; `info` on a foreign file is also 0 |
-| 1 | a file failed (unreadable, corrupt, existing output, output = input) |
+| 1 | a file failed (unreadable, corrupt, not our container in `list`, existing output, output = input) |
 | 2 | usage error (unknown command or option, missing input, `-o` with several inputs) |
 | 3 | a bug in the tool (the verification does not round-trip, allocation failure) |
 | 130, 143, 129, 141 | SIGINT, SIGTERM, SIGHUP, SIGPIPE |
