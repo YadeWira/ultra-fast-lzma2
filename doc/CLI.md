@@ -39,7 +39,7 @@ POSIX only for now; the Windows build of the CLI is a later step.
 | `--json` | `list` and `info`: one JSON object per line on stdout |
 | `--level=N` | compression level 1-11 (default 6) |
 | `--color=auto|always|never` | ANSI color on stderr; `NO_COLOR` and `TERM=dumb` turn it off |
-| `--progress=auto|always|never` | accepted; this build prints one line per file |
+| `--progress=auto|always|never`, `--no-progress` | spinner on stderr while a file is compressed or decompressed; auto = only on a TTY, never with `-q` or `--json` |
 
 Values take `=` or a space. Options may appear before or after the command and the files; `--`
 ends option parsing.
@@ -77,5 +77,6 @@ does not change any of them between runs.
 
 ## What it is not
 
-No progress animation yet (one line per file), no `report`, no Windows build in this change, and no
-streaming of files larger than memory. Those are later items; the API already covers them.
+The progress is an indeterminate spinner, not a percentage bar: the tool compresses a whole file in
+one call. No `report`, no Windows build in this change, and no streaming of files larger than
+memory; the API already covers those.

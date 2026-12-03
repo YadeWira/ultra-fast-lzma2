@@ -57,4 +57,10 @@ printf 'not a stream' > junk
 "$B" --json info f.txt.uf2 2>/dev/null | grep -q '"declared_size":' && ok "json info declared size" || bad "json info declared size"
 "$B" --json list junk >/dev/null 2>&1 && bad "json list foreign exits 0" || ok "json list foreign exits 1"
 
+if "$B" a -f f.txt 2>&1 | grep -q "$(printf '\r')"; then
+    bad "control characters in a pipe"
+else
+    ok "no control characters in a pipe"
+fi
+
 [ "$fail" -eq 0 ] && { echo "all CLI checks passed"; exit 0; } || { echo "CLI checks FAILED"; exit 1; }

@@ -28,6 +28,9 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #define SUFFIX_NATIVE ".uf2"
 #define SUFFIX_XZ     ".xz"
@@ -47,8 +50,27 @@ static int g_color = 1;          /* auto */
 static int g_level = 6;
 static int g_dry_run = 0;
 static int g_json = 0;
+static int g_progress = 0;       /* 0 auto, 1 always, 2 never */
 
 
+
+static int color_enabled(void)
+{
+    if (g_color == 2) return 1;
+    if (g_color == 0) return 0;
+    if (getenv("NO_COLOR") != NULL) return 0;
+    const char *term = getenv("TERM");
+    if (term != NULL && strcmp(term, "dumb") == 0) return 0;
+    return isatty(STDERR_FILENO);
+}
+
+static int progress_enabled(void)
+{
+    if (g_quiet || g_json) return 0;
+    if (g_progress == 1) return 1;
+    if (g_progress == 2) return 0;
+    return isatty(STDERR_FILENO);
+}
 
 static void msg(int level, const char *fmt, ...)
 {
@@ -57,12 +79,12 @@ static void msg(int level, const char *fmt, ...)
     if (level == 0 && g_quiet >= 1) return;
     if (level == 1 && g_quiet >= 1) return;
     if (level >= 2 && g_quiet >= 2) return;
-    if (level >= 2 && g_color && isatty(STDERR_FILENO) && getenv("NO_COLOR") == NULL)
+    if (level >= 2 && color_enabled())
         fputs("\033[31m", stderr);
     va_start(ap, fmt);
     vfprintf(f, fmt, ap);
     va_end(ap);
-    if (level >= 2 && g_color && isatty(STDERR_FILENO) && getenv("NO_COLOR") == NULL)
+    if (level >= 2 && color_enabled())
         fputs("\033[0m", stderr);
     fflush(f);
 }
@@ -70,6 +92,51 @@ static void msg(int level, const char *fmt, ...)
 #define info(...)  msg(0, __VA_ARGS__)
 #define warn(...)  msg(1, __VA_ARGS__)
 #define error(...) msg(2, __VA_ARGS__)
+
+#ifndef _WIN32
+typedef struct {
+    volatile int stop;
+    pthread_t tid;
+    char label[256];
+} Spinner;
+
+static void *spinner_thread(void *arg)
+{
+    Spinner *s = arg;
+    static const char frames[] = "-\\|/";
+    unsigned i = 0;
+    while (!s->stop) {
+        fprintf(stderr, "\r%s [%c]", s->label, frames[i++ & 3]);
+        fflush(stderr);
+        struct timespec ts = { 0, 100000000L };
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static int spinner_start(Spinner *s, const char *verb, const char *path)
+{
+    if (!progress_enabled()) return 0;
+    snprintf(s->label, sizeof(s->label), "%s: %s: %s", g_prog, path, verb);
+    s->stop = 0;
+    if (pthread_create(&s->tid, NULL, spinner_thread, s) != 0) return 0;
+    return 1;
+}
+
+static void spinner_stop(Spinner *s, int started)
+{
+    if (!started) return;
+    s->stop = 1;
+    pthread_join(s->tid, NULL);
+    fprintf(stderr, "\r%*s\r", (int)strlen(s->label) + 8, "");
+    fflush(stderr);
+}
+#else
+typedef struct { int unused; } Spinner;
+static int spinner_start(Spinner *s, const char *verb, const char *path)
+{ (void)s; (void)verb; (void)path; return 0; }
+static void spinner_stop(Spinner *s, int started) { (void)s; (void)started; }
+#endif
 
 static void *xmalloc(size_t n)
 {
@@ -461,6 +528,8 @@ static int cmd_compress(const char *path)
     char *out = NULL;
     int level = g_level;
     int rc = -1;
+    Spinner sp;
+    int sp_on = 0;
 
     if (read_file(path, &src, &src_size) != 0) return -1;
 
@@ -469,8 +538,16 @@ static int cmd_compress(const char *path)
         goto done;
     }
     if (g_stdout) {
-        if (compress_buf(src, src_size, &cmp, &cmp_size, level) != 0) goto done;
-        if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) goto done;
+        sp_on = spinner_start(&sp, "compressing", path);
+        if (compress_buf(src, src_size, &cmp, &cmp_size, level) != 0) {
+            spinner_stop(&sp, sp_on);
+            goto done;
+        }
+        if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) {
+            spinner_stop(&sp, sp_on);
+            goto done;
+        }
+        spinner_stop(&sp, sp_on);
         if (fwrite(cmp, 1, cmp_size, stdout) != cmp_size) {
             error("%s: stdout: write error\n", g_prog);
             goto done;
@@ -487,9 +564,16 @@ static int cmd_compress(const char *path)
         error("%s: %s: output is the input\n", g_prog, out);
         goto done;
     }
-    if (compress_buf(src, src_size, &cmp, &cmp_size, level) != 0) goto done;
-
-    if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) goto done;
+    sp_on = spinner_start(&sp, "compressing", path);
+    if (compress_buf(src, src_size, &cmp, &cmp_size, level) != 0) {
+        spinner_stop(&sp, sp_on);
+        goto done;
+    }
+    if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) {
+        spinner_stop(&sp, sp_on);
+        goto done;
+    }
+    spinner_stop(&sp, sp_on);
     if (g_dry_run) {
         info("%s: %s: would write %zu bytes\n", g_prog, out, cmp_size);
         rc = 0;
@@ -509,9 +593,16 @@ static int cmd_decompress(const char *path)
     size_t src_size = 0, out_size = 0;
     char *name = NULL;
     int rc = -1;
+    Spinner sp;
+    int sp_on = 0;
 
     if (read_file(path, &src, &src_size) != 0) return -1;
-    if (decompress_buf(src, src_size, &out, &out_size) != 0) goto done;
+    sp_on = spinner_start(&sp, "decompressing", path);
+    if (decompress_buf(src, src_size, &out, &out_size) != 0) {
+        spinner_stop(&sp, sp_on);
+        goto done;
+    }
+    spinner_stop(&sp, sp_on);
 
     if (g_stdout) {
         if (fwrite(out, 1, out_size, stdout) != out_size) {
@@ -811,12 +902,18 @@ static int parse_common(int argc, char **argv, const char **cmd,
                 g_color = strcmp(v, "always") == 0 ? 2 : strcmp(v, "never") == 0 ? 0 : 1;
                 continue;
             }
-            if (strncmp(a, "--progress=", 11) == 0) continue; /* accepted; per-file lines only for now */
-            if (strcmp(a, "--progress") == 0) {
-                if (i + 1 >= argc) { error("%s: --progress needs a value\n", g_prog); return -1; }
-                i++;
+            if (strncmp(a, "--progress=", 11) == 0) {
+                const char *v = a + 11;
+                g_progress = strcmp(v, "always") == 0 ? 1 : strcmp(v, "never") == 0 ? 2 : 0;
                 continue;
             }
+            if (strcmp(a, "--progress") == 0) {
+                if (i + 1 >= argc) { error("%s: --progress needs a value\n", g_prog); return -1; }
+                const char *v = argv[++i];
+                g_progress = strcmp(v, "always") == 0 ? 1 : strcmp(v, "never") == 0 ? 2 : 0;
+                continue;
+            }
+            if (strcmp(a, "--no-progress") == 0) { g_progress = 2; continue; }
             if (strcmp(a, "--output-dir") == 0) {
                 if (i + 1 >= argc) { error("%s: --output-dir needs a path\n", g_prog); return -1; }
                 g_output_dir = argv[++i];
