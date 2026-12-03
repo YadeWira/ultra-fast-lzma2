@@ -46,6 +46,7 @@ static const char *g_output_dir = NULL;
 static int g_color = 1;          /* auto */
 static int g_level = 6;
 static int g_dry_run = 0;
+static int g_json = 0;
 
 
 
@@ -379,6 +380,23 @@ static int decompress_buf(const unsigned char *src, size_t src_size,
     return 0;
 }
 
+static int verify_roundtrip(const unsigned char *src, size_t src_size,
+                            const unsigned char *cmp, size_t cmp_size)
+{
+    unsigned char *check = NULL;
+    size_t check_size = 0;
+    int ok;
+
+    if (decompress_buf(cmp, cmp_size, &check, &check_size) != 0) return -1;
+    ok = check_size == src_size && memcmp(check, src, src_size) == 0;
+    free(check);
+    if (!ok) {
+        error("%s: the output does not round-trip; this is a bug in uflzma2\n", g_prog);
+        return -1;
+    }
+    return 0;
+}
+
 /* ---- commands ------------------------------------------------------- */
 
 static void usage(FILE *f)
@@ -410,6 +428,7 @@ static void usage(FILE *f)
         "  --xz               write .xz (default: the native LZMA2 framing)\n"
         "  --no-verify        do not decode the output before writing it\n"
         "  --level=N          compression level 1-11 (default 6)\n"
+        "  --json             one JSON object per file (list, info)\n"
         "  --color=WHEN       auto, always or never\n"
         "  --progress=WHEN    auto, always or never\n",
         g_prog);
@@ -437,8 +456,8 @@ static void usage_command(const char *cmd)
 
 static int cmd_compress(const char *path)
 {
-    unsigned char *src = NULL, *cmp = NULL, *check = NULL;
-    size_t src_size = 0, cmp_size = 0, check_size = 0;
+    unsigned char *src = NULL, *cmp = NULL;
+    size_t src_size = 0, cmp_size = 0;
     char *out = NULL;
     int level = g_level;
     int rc = -1;
@@ -451,6 +470,7 @@ static int cmd_compress(const char *path)
     }
     if (g_stdout) {
         if (compress_buf(src, src_size, &cmp, &cmp_size, level) != 0) goto done;
+        if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) goto done;
         if (fwrite(cmp, 1, cmp_size, stdout) != cmp_size) {
             error("%s: stdout: write error\n", g_prog);
             goto done;
@@ -469,17 +489,7 @@ static int cmd_compress(const char *path)
     }
     if (compress_buf(src, src_size, &cmp, &cmp_size, level) != 0) goto done;
 
-    if (g_verify) {
-        if (decompress_buf(cmp, cmp_size, &check, &check_size) != 0) goto done;
-        if (check_size != src_size || memcmp(check, src, src_size) != 0) {
-            error("%s: %s: the output does not round-trip; this is a bug in uflzma2\n", g_prog, path);
-            free(check);
-            check = NULL;
-            goto done;
-        }
-        free(check);
-        check = NULL;
-    }
+    if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) goto done;
     if (g_dry_run) {
         info("%s: %s: would write %zu bytes\n", g_prog, out, cmp_size);
         rc = 0;
@@ -489,7 +499,7 @@ static int cmd_compress(const char *path)
     info("%s: %s (%zu -> %zu bytes)\n", g_prog, out, src_size, cmp_size);
     rc = 0;
 done:
-    free(src); free(cmp); free(check); free(out);
+    free(src); free(cmp); free(out);
     return rc;
 }
 
@@ -563,21 +573,70 @@ static const char *format_of(const unsigned char *d, size_t n)
     return "unknown";
 }
 
-static void describe(const char *path, const unsigned char *d, size_t n, size_t file_size)
+static const char *xz_check_name(unsigned check)
+{
+    return check == 0 ? "none" : check == 1 ? "CRC32" : check == 4 ? "CRC64" : "other";
+}
+
+static void json_quote(const char *s)
+{
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+        case '"':  fputs("\\\"", stdout); break;
+        case '\\': fputs("\\\\", stdout); break;
+        case '\b': fputs("\\b", stdout); break;
+        case '\f': fputs("\\f", stdout); break;
+        case '\n': fputs("\\n", stdout); break;
+        case '\r': fputs("\\r", stdout); break;
+        case '\t': fputs("\\t", stdout); break;
+        default:
+            if (*p < 0x20) printf("\\u%04x", *p);
+            else putchar(*p);
+        }
+    }
+    putchar('"');
+}
+
+static void describe_text(const char *path, const unsigned char *d, size_t n, size_t file_size,
+                          int detailed)
 {
     const char *fmt = format_of(d, n);
     if (strcmp(fmt, "xz") == 0) {
-        unsigned check = n > 7 ? (d[7] & 0x0F) : 0;
-        const char *name = check == 0 ? "none" : check == 1 ? "CRC32" : check == 4 ? "CRC64" : "other";
-        info("%s: xz, check %s, %zu bytes\n", path, name, file_size);
+        info("%s: xz, check %s, %zu bytes\n", path, xz_check_name(n > 7 ? (d[7] & 0x0F) : 0), file_size);
     } else if (strcmp(fmt, "native") == 0) {
-        unsigned prop = d[0];
-        unsigned hash = (prop & 0x80) != 0;
+        unsigned hash = (d[0] & 0x80) != 0;
         info("%s: native LZMA2, property 0x%02X, xxhash %s, %zu bytes\n",
-             path, prop & 0x7F, hash ? "yes" : "no", file_size);
+             path, d[0] & 0x7F, hash ? "yes" : "no", file_size);
     } else {
         info("%s: not ours (%zu bytes)\n", path, file_size);
     }
+    if (detailed && strcmp(fmt, "unknown") != 0) {
+        unsigned long long declared = UF2_findDecompressedSize(d, n);
+        if (declared != UF2_CONTENTSIZE_ERROR)
+            info("%s: declares %llu decompressed bytes\n", path, declared);
+    }
+}
+
+static void describe_json(const char *path, const unsigned char *d, size_t n, size_t file_size,
+                          int detailed)
+{
+    const char *fmt = format_of(d, n);
+    printf("{\"file\":");
+    json_quote(path);
+    printf(",\"format\":\"%s\",\"size\":%zu", fmt, file_size);
+    if (strcmp(fmt, "xz") == 0) {
+        printf(",\"check\":\"%s\"", xz_check_name(n > 7 ? (d[7] & 0x0F) : 0));
+    } else if (strcmp(fmt, "native") == 0) {
+        printf(",\"property\":%u,\"xxhash\":%s", d[0] & 0x7F,
+               (d[0] & 0x80) ? "true" : "false");
+    }
+    if (detailed && strcmp(fmt, "unknown") != 0) {
+        unsigned long long declared = UF2_findDecompressedSize(d, n);
+        if (declared != UF2_CONTENTSIZE_ERROR)
+            printf(",\"declared_size\":%llu", declared);
+    }
+    printf("}\n");
 }
 
 static int cmd_list(const char *path)
@@ -589,7 +648,8 @@ static int cmd_list(const char *path)
     if (S_ISDIR(st.st_mode)) { error("%s: %s: is a directory\n", g_prog, path); return -1; }
     if (read_file(path, &d, &n) != 0) return -1;
     int ours = strcmp(format_of(d, n), "unknown") != 0;
-    describe(path, d, n, (size_t)st.st_size);
+    if (g_json) describe_json(path, d, n, (size_t)st.st_size, 0);
+    else        describe_text(path, d, n, (size_t)st.st_size, 0);
     free(d);
     return ours ? 0 : -1;
 }
@@ -601,12 +661,8 @@ static int cmd_info(const char *path)
     size_t n = 0;
     if (stat(path, &st) != 0) { error("%s: %s: %s\n", g_prog, path, strerror(errno)); return -1; }
     if (read_file(path, &d, &n) != 0) return -1;
-    describe(path, d, n, (size_t)st.st_size);
-    if (strcmp(format_of(d, n), "native") == 0) {
-        unsigned long long declared = UF2_findDecompressedSize(d, n);
-        if (declared != UF2_CONTENTSIZE_ERROR)
-            info("%s: declares %llu decompressed bytes\n", path, declared);
-    }
+    if (g_json) describe_json(path, d, n, (size_t)st.st_size, 1);
+    else        describe_text(path, d, n, (size_t)st.st_size, 1);
     free(d);
     return 0;
 }
@@ -704,6 +760,7 @@ static int parse_common(int argc, char **argv, const char **cmd,
             if (strcmp(a, "-q") == 0) { if (g_quiet < 1) g_quiet = 1; continue; }
             if (strcmp(a, "-qq") == 0) { g_quiet = 2; continue; }
             if (strcmp(a, "--quiet") == 0) { g_quiet = 1; continue; }
+            if (strcmp(a, "--json") == 0) { g_json = 1; continue; }
             if (strcmp(a, "-n") == 0 || strcmp(a, "--dry-run") == 0) { g_dry_run = 1; continue; }
             if (strncmp(a, "-o", 2) == 0 && (a[2] == '\0' || a[2] == '=')) {
                 if (a[2] == '=') g_output = a + 3;

@@ -53,4 +53,8 @@ printf 'not a stream' > junk
 "$B" a --output-dir=/no/such/dir f.txt >/dev/null 2>&1 && bad "missing --output-dir accepted" || ok "missing --output-dir refused"
 "$B" a -o x -o y --output-dir=. f.txt >/dev/null 2>&1 && bad "-o with --output-dir accepted" || ok "-o with --output-dir refused"
 
+"$B" --json list f.txt.uf2 2>/dev/null | grep -q '"format":"native"' && ok "json list native" || bad "json list native"
+"$B" --json info f.txt.uf2 2>/dev/null | grep -q '"declared_size":' && ok "json info declared size" || bad "json info declared size"
+"$B" --json list junk >/dev/null 2>&1 && bad "json list foreign exits 0" || ok "json list foreign exits 1"
+
 [ "$fail" -eq 0 ] && { echo "all CLI checks passed"; exit 0; } || { echo "CLI checks FAILED"; exit 1; }

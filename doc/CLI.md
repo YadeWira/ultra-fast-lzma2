@@ -36,6 +36,7 @@ POSIX only for now; the Windows build of the CLI is a later step.
 | `--stdout` | write to stdout; `-` reads stdin |
 | `--xz` | write .xz (default: the native LZMA2 framing) |
 | `--no-verify` | do not decode the output before writing it |
+| `--json` | `list` and `info`: one JSON object per line on stdout |
 | `--level=N` | compression level 1-11 (default 6) |
 | `--color=auto|always|never` | ANSI color on stderr; `NO_COLOR` and `TERM=dumb` turn it off |
 | `--progress=auto|always|never` | accepted; this build prints one line per file |
@@ -46,8 +47,8 @@ ends option parsing.
 ## Guarantees
 
 - **`a` verifies before writing**: it decodes its own output and compares it with the input. A
-  mismatch exits 3 with "this is a bug in uflzma2". `--no-verify` turns it off; with `--stdout`
-  there is no verification (nothing to re-read).
+  mismatch exits 3 with "this is a bug in uflzma2". `--no-verify` turns it off. The output is
+  buffered, so `--stdout` is verified too before a byte is written.
 - **`x` and `t`** read the declared size (native stream or .xz Index) and refuse it above
   `--max-output` before allocating, decode, and check the size. A corrupt stream exits 1.
 - **Output = input is refused**, also through a symlink or a hard link (same `st_dev`/`st_ino`),
@@ -76,5 +77,5 @@ does not change any of them between runs.
 
 ## What it is not
 
-No progress animation yet (one line per file), no `report`, no `--json`, no Windows build, and no
-streaming of files larger than memory. Those are phase 3 items; the API already covers them.
+No progress animation yet (one line per file), no `report`, no Windows build in this change, and no
+streaming of files larger than memory. Those are later items; the API already covers them.
