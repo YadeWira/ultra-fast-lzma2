@@ -80,7 +80,7 @@ jobs:
           - name: windows x86 (mingw)
             msystem: MINGW32
             gcc: mingw-w64-i686-gcc
-            make: make check x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC" && make cli && ./uflzma2 selftest
+            make: make check x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC" && make cli x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC" && ./uflzma2 selftest
     defaults:
       run:
         shell: msys2 {0}
