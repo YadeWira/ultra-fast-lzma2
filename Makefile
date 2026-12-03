@@ -78,6 +78,17 @@ libuf-lzma2 : $(OBJ)
 	$(CC) $(SHARED_FLAGS) -o $(REAL_NAME) $(OBJ)
 	$(AR) $(STATIC_LIBNAME) $(OBJ)
 	@echo "Library build SUCCESS."
+
+# The test and bug-report command line (POSIX for now).
+CLI:=uflzma2
+.PHONY: cli
+cli: $(CLI)
+$(CLI): tools/uflzma2.c libuf-lzma2
+	$(CC) $(CFLAGS) -I. -o $@ tools/uflzma2.c $(STATIC_LIBNAME) -pthread
+
+.PHONY: check-cli
+check-cli: $(CLI)
+	sh test/cli_check.sh ./$(CLI)
 	
 -include $(DEP)
 
@@ -144,6 +155,6 @@ check: test
 
 .PHONY: clean
 clean:
-	$(RM) $(REAL_NAME) $(STATIC_LIBNAME) $(OBJ) $(DEP)
+	$(RM) $(REAL_NAME) $(STATIC_LIBNAME) $(OBJ) $(DEP) $(CLI)
 	$(RM) test/crc_check test/xz_check $(XZ_OUT)
 	$(MAKE) -C ./test clean

@@ -105,6 +105,10 @@ core); for streams use `UF2_createCStream()`/`UF2_createDStream()` with `UF2_com
 [Building](https://github.com/YadeWira/ultra-fast-lzma2/wiki/Building) page covers the build
 options.
 
+A small test and bug-report command line, `uflzma2`, builds with `make cli` (`a`, `x`, `t`, `list`,
+`info`, `bench`, `selftest`). It does not replace the API; its commands and exit status are in
+[doc/CLI.md](doc/CLI.md).
+
 ## Benchmarks
 
 In the lz6 bakeoff (lzbench, one thread, Silesia per file, 2x Xeon E5-2697A v4), level 10 gives the
@@ -157,6 +161,7 @@ system, the level and, if possible, the smallest input that reproduces it.
 
     make                              # native build
     make check                        # tests
+    make cli                          # ./uflzma2, the test and report tool
     make CC=aarch64-linux-gnu-gcc arm64=1   # cross-compile for ARM64
     make x86_64=0 arm64=0             # force the C decoder
 

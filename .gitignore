@@ -20,6 +20,7 @@
 bench/bench
 bench/curve
 fuzzer/fuzzer
+/uflzma2
 test/file_test
 fast-lzma2/test/file_test
 test/crc_check
