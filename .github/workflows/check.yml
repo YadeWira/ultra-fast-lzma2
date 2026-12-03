@@ -75,10 +75,13 @@ jobs:
           # nothing on Linux reproduces; the 1.5.0 SSE code crashed there when built
           # by a GCC that assumes 16 bytes, as Debian's mingw-w64 does. MSYS2's does
           # not, so it is told to, or this job would pass with the bug in place.
+          # GCC 16 (MSYS2, December 2026) miscompiles the test when told to assume a
+          # 16-byte stack; -mstackrealign makes every prologue restore it. The
+          # assertion and the torture are kept.
           - name: windows x86 (mingw)
             msystem: MINGW32
             gcc: mingw-w64-i686-gcc
-            make: make check x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC -mincoming-stack-boundary=4"
+            make: make check x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC -mincoming-stack-boundary=4 -mstackrealign"
     defaults:
       run:
         shell: msys2 {0}
