@@ -79,12 +79,15 @@ libuf-lzma2 : $(OBJ)
 	$(AR) $(STATIC_LIBNAME) $(OBJ)
 	@echo "Library build SUCCESS."
 
-# The test and bug-report command line (POSIX for now).
-CLI:=uflzma2
+# The test and bug-report command line.
+ifeq ($(OS),Windows_NT)
+EXE:=.exe
+endif
+CLI:=uflzma2$(EXE)
 .PHONY: cli
 cli: $(CLI)
 $(CLI): tools/uflzma2.c libuf-lzma2
-	$(CC) $(CFLAGS) -I. -o $@ tools/uflzma2.c $(STATIC_LIBNAME) -pthread
+	$(CC) $(CFLAGS) -UUF2_DLL_EXPORT -I. -o $@ tools/uflzma2.c $(STATIC_LIBNAME) -pthread
 
 .PHONY: check-cli
 check-cli: $(CLI)

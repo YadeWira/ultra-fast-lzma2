@@ -70,20 +70,17 @@ jobs:
           - name: windows x64 (mingw)
             msystem: MINGW64
             gcc: mingw-w64-x86_64-gcc
-            make: make check
+            make: make check && make cli && ./uflzma2 selftest
           # Windows starts threads with a 4-byte aligned stack on 32-bit x86, which
           # nothing on Linux reproduces; the 1.5.0 SSE code crashed there when built
-          # by a GCC that assumes 16 bytes, as Debian's mingw-w64 does. MSYS2's does
-          # not, so it is told to, or this job would pass with the bug in place.
-          # The 16-byte stack assumption this job used to add (to emulate Debian's
-          # mingw-w64 and expose the 32-bit CRC crash) segfaults in GCC 16.2.0 even
-          # with -mstackrealign. The crash fix itself (force_align_arg_pointer) is
-          # still in the code and was verified on Windows 7 and 10; this job now
-          # checks the ordinary 32-bit Windows build.
+          # by a GCC that assumes 16 bytes, as Debian's mingw-w64 does. The crash fix
+          # (force_align_arg_pointer) is in the code, and test/misaligned_crc now
+          # exercises it here. The 16-byte assumption this job used to add segfaults
+          # in GCC 16.2.0 even with -mstackrealign, so it is gone.
           - name: windows x86 (mingw)
             msystem: MINGW32
             gcc: mingw-w64-i686-gcc
-            make: make check x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC"
+            make: make check x86_64=0 CFLAGS="-Wall -O2 -pthread -fPIC" && make cli && ./uflzma2 selftest
     defaults:
       run:
         shell: msys2 {0}

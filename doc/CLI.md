@@ -6,7 +6,10 @@ production archiver.
 
     make cli          # builds ./uflzma2 next to the library
 
-POSIX only for now; the Windows build of the CLI is a later step.
+Builds on Linux and Windows (MinGW; the MSVC build is not tested yet). On Windows the output is
+written through a temporary and `MoveFileEx`, `same file` uses `GetFileInformationByHandle`, and
+stdin/stdout are switched to binary mode, so a pipe does not turn `\n` into `\r\n`. Color uses the
+console's VT mode when it has one, and the progress spinner has its own thread.
 
 ## Commands
 
@@ -78,5 +81,5 @@ does not change any of them between runs.
 ## What it is not
 
 The progress is an indeterminate spinner, not a percentage bar: the tool compresses a whole file in
-one call. No `report`, no Windows build in this change, and no streaming of files larger than
-memory; the API already covers those.
+one call. No `report`, no MSVC build yet, and no streaming of files larger than memory; the API
+already covers those.

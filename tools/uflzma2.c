@@ -27,9 +27,17 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
-#include <unistd.h>
-#ifndef _WIN32
-#include <pthread.h>
+#ifdef _WIN32
+#  include <windows.h>
+#  include <io.h>
+#  include <fcntl.h>
+#  define access _access
+#  define unlink _unlink
+#  define isatty _isatty
+#  define fileno _fileno
+#else
+#  include <unistd.h>
+#  include <pthread.h>
 #endif
 
 #define SUFFIX_NATIVE ".uf2"
@@ -56,12 +64,34 @@ static int g_progress = 0;       /* 0 auto, 1 always, 2 never */
 
 static int color_enabled(void)
 {
+#ifdef _WIN32
+    static int warned;
+    if (g_color == 0) return 0;
+    if (getenv("NO_COLOR") != NULL) return 0;
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD mode;
+    if (!GetConsoleMode(h, &mode)) return 0;
+#  ifdef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    if (!SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+        if (g_color == 2 && !warned) {
+            warned = 1;
+            fprintf(stderr, "%s: this console cannot show color; writing plain text\n", g_prog);
+        }
+        return 0;
+    }
+    return 1;
+#  else
+    (void)mode;
+    return 0;
+#  endif
+#else
     if (g_color == 2) return 1;
     if (g_color == 0) return 0;
     if (getenv("NO_COLOR") != NULL) return 0;
     const char *term = getenv("TERM");
     if (term != NULL && strcmp(term, "dumb") == 0) return 0;
-    return isatty(STDERR_FILENO);
+    return isatty(fileno(stderr));
+#endif
 }
 
 static int progress_enabled(void)
@@ -69,7 +99,7 @@ static int progress_enabled(void)
     if (g_quiet || g_json) return 0;
     if (g_progress == 1) return 1;
     if (g_progress == 2) return 0;
-    return isatty(STDERR_FILENO);
+    return isatty(fileno(stderr));
 }
 
 static void msg(int level, const char *fmt, ...)
@@ -132,10 +162,43 @@ static void spinner_stop(Spinner *s, int started)
     fflush(stderr);
 }
 #else
-typedef struct { int unused; } Spinner;
+typedef struct {
+    volatile LONG stop;
+    HANDLE tid;
+    char label[256];
+} Spinner;
+
+static DWORD WINAPI spinner_thread(LPVOID arg)
+{
+    Spinner *s = arg;
+    static const char frames[] = "-\\|/";
+    unsigned i = 0;
+    while (InterlockedCompareExchange(&s->stop, 0, 0) == 0) {
+        fprintf(stderr, "\r%s [%c]", s->label, frames[i++ & 3]);
+        fflush(stderr);
+        Sleep(100);
+    }
+    return 0;
+}
+
 static int spinner_start(Spinner *s, const char *verb, const char *path)
-{ (void)s; (void)verb; (void)path; return 0; }
-static void spinner_stop(Spinner *s, int started) { (void)s; (void)started; }
+{
+    if (!progress_enabled()) return 0;
+    snprintf(s->label, sizeof(s->label), "%s: %s: %s", g_prog, path, verb);
+    s->stop = 0;
+    s->tid = CreateThread(NULL, 0, spinner_thread, s, 0, NULL);
+    return s->tid != NULL;
+}
+
+static void spinner_stop(Spinner *s, int started)
+{
+    if (!started) return;
+    InterlockedExchange(&s->stop, 1);
+    WaitForSingleObject(s->tid, INFINITE);
+    CloseHandle(s->tid);
+    fprintf(stderr, "\r%*s\r", (int)strlen(s->label) + 8, "");
+    fflush(stderr);
+}
 #endif
 
 static void *xmalloc(size_t n)
@@ -195,17 +258,26 @@ static int set_level(const char *s)
 
 /* ---- files ---------------------------------------------------------- */
 
+static int file_size_info(const char *path, unsigned long long *size, int *isdir);
+
 static int read_file(const char *path, unsigned char **data, size_t *size)
 {
     FILE *f;
-    struct stat st;
     int use_stdin = (strcmp(path, "-") == 0);
 
     if (use_stdin) {
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+#endif
         f = stdin;
     } else {
-        if (stat(path, &st) != 0) { error("%s: %s: %s\n", g_prog, path, strerror(errno)); return -1; }
-        if (S_ISDIR(st.st_mode)) { error("%s: %s: is a directory\n", g_prog, path); return -1; }
+        unsigned long long sz;
+        int isdir;
+        if (file_size_info(path, &sz, &isdir) != 0) {
+            error("%s: %s: %s\n", g_prog, path, strerror(errno));
+            return -1;
+        }
+        if (isdir) { error("%s: %s: is a directory\n", g_prog, path); return -1; }
         f = fopen(path, "rb");
         if (!f) { error("%s: %s: %s\n", g_prog, path, strerror(errno)); return -1; }
     }
@@ -237,19 +309,55 @@ static int read_file(const char *path, unsigned char **data, size_t *size)
     return 0;
 }
 
+#ifdef _WIN32
+static int file_identity(const char *path, DWORD *volume, DWORD *high, DWORD *low)
+{
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE h = CreateFileA(path, 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    if (!GetFileInformationByHandle(h, &info)) { CloseHandle(h); return -1; }
+    CloseHandle(h);
+    *volume = info.dwVolumeSerialNumber;
+    *high = info.nFileIndexHigh;
+    *low = info.nFileIndexLow;
+    return 0;
+}
+#endif
+
 static int same_file(const char *a, const char *b)
 {
-    struct stat sa, sb;
     if (strcmp(a, "-") == 0 || strcmp(b, "-") == 0) return 0;
+#ifdef _WIN32
+    DWORD va, ha, la, vb, hb, lb;
+    if (file_identity(a, &va, &ha, &la) != 0) return 0;
+    if (file_identity(b, &vb, &hb, &lb) != 0) return 0;
+    return va == vb && ha == hb && la == lb;
+#else
+    struct stat sa, sb;
     if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
     return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
 }
 
 static char *dir_name(const char *path)
 {
     const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+    const char *bs = strrchr(path, '\\');
+    if (bs != NULL && (slash == NULL || bs > slash)) slash = bs;
+#endif
     if (!slash) return xstrdup(".");
     if (slash == path) return xstrdup("/");
+#ifdef _WIN32
+    if (slash == path + 2 && path[1] == ':') {
+        char *d = xmalloc(4);
+        memcpy(d, path, 3);
+        d[3] = '\0';
+        return d;
+    }
+#endif
     size_t n = (size_t)(slash - path);
     char *d = xmalloc(n + 1);
     memcpy(d, path, n);
@@ -257,6 +365,7 @@ static char *dir_name(const char *path)
     return d;
 }
 
+#ifndef _WIN32
 static int fsync_dir(const char *path)
 {
     char *dir = dir_name(path);
@@ -268,9 +377,64 @@ static int fsync_dir(const char *path)
     close(fd);
     return rc;
 }
+#endif
 
-/* Write atomically: a temporary beside the destination, fsync, then a name
+/* Write atomically: a temporary beside the destination, flush, then a name
  * that is only taken if it is free (unless -f). */
+#ifdef _WIN32
+static int write_atomic(const char *path, const unsigned char *data, size_t size)
+{
+    char *dir;
+    char tmpl[MAX_PATH];
+    FILE *f;
+    size_t written;
+
+    if (!g_force && access(path, 0) == 0) {
+        error("%s: %s: already exists (use -f)\n", g_prog, path);
+        return -1;
+    }
+    dir = dir_name(path);
+    if (GetTempFileNameA(dir, "uf2", 0, tmpl) == 0) {
+        error("%s: %s: cannot create a temporary (error %lu)\n", g_prog, path,
+              (unsigned long)GetLastError());
+        free(dir);
+        return -1;
+    }
+    free(dir);
+    f = fopen(tmpl, "wb");
+    if (!f) {
+        error("%s: %s: cannot open the temporary: %s\n", g_prog, path, strerror(errno));
+        DeleteFileA(tmpl);
+        return -1;
+    }
+    written = fwrite(data, 1, size, f);
+    fflush(f);
+    (void)_commit(_fileno(f));
+    fclose(f);
+    if (written != size) {
+        error("%s: %s: write error: %s\n", g_prog, path, strerror(errno));
+        DeleteFileA(tmpl);
+        return -1;
+    }
+    if (!g_force) {
+        if (!MoveFileExA(tmpl, path, MOVEFILE_WRITE_THROUGH)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS)
+                error("%s: %s: already exists (use -f)\n", g_prog, path);
+            else
+                error("%s: %s: cannot take the name (error %lu)\n", g_prog, path, (unsigned long)e);
+            DeleteFileA(tmpl);
+            return -1;
+        }
+    } else if (!MoveFileExA(tmpl, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error("%s: %s: cannot take the name (error %lu)\n", g_prog, path,
+              (unsigned long)GetLastError());
+        DeleteFileA(tmpl);
+        return -1;
+    }
+    return 0;
+}
+#else
 static int write_atomic(const char *path, const unsigned char *data, size_t size)
 {
     char *dir;
@@ -327,6 +491,7 @@ static int write_atomic(const char *path, const unsigned char *data, size_t size
     free(dir); free(tmpl);
     return 0;
 }
+#endif
 
 static char *output_name(const char *input, const char *suffix)
 {
@@ -352,8 +517,12 @@ static char *output_name(const char *input, const char *suffix)
 
 static char *join_output_dir(const char *input, const char *suffix)
 {
-    const char *base = strrchr(input, '/');
-    base = base ? base + 1 : input;
+    const char *slash = strrchr(input, '/');
+#ifdef _WIN32
+    const char *bs = strrchr(input, '\\');
+    if (bs != NULL && (slash == NULL || bs > slash)) slash = bs;
+#endif
+    const char *base = slash ? slash + 1 : input;
     size_t bl = strlen(base), sl = strlen(g_output_dir), xl = strlen(suffix);
     char *out = xmalloc(sl + 1 + bl + xl + 1);
     memcpy(out, g_output_dir, sl);
@@ -366,8 +535,12 @@ static char *join_output_dir(const char *input, const char *suffix)
 /* For x: the derived name drops the .uf2/.xz suffix. */
 static char *join_output_dir_decompressed(const char *input)
 {
-    const char *base = strrchr(input, '/');
-    base = base ? base + 1 : input;
+    const char *slash = strrchr(input, '/');
+#ifdef _WIN32
+    const char *bs = strrchr(input, '\\');
+    if (bs != NULL && (slash == NULL || bs > slash)) slash = bs;
+#endif
+    const char *base = slash ? slash + 1 : input;
     size_t bl = strlen(base), sl = strlen(g_output_dir), cut = 0;
     if (bl > 4 && strcmp(base + bl - 4, ".uf2") == 0) cut = 4;
     else if (bl > 3 && strcmp(base + bl - 3, ".xz") == 0) cut = 3;
@@ -730,39 +903,86 @@ static void describe_json(const char *path, const unsigned char *d, size_t n, si
     printf("}\n");
 }
 
+static int file_size_info(const char *path, unsigned long long *size, int *isdir)
+{
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        DWORD e = GetLastError();
+        errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+        return -1;
+    }
+    *isdir = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (*isdir) { *size = 0; return 0; }
+    HANDLE h = CreateFileA(path, 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    LARGE_INTEGER sz;
+    if (h == INVALID_HANDLE_VALUE) {
+        errno = EACCES;
+        return -1;
+    }
+    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); return -1; }
+    CloseHandle(h);
+    *size = (unsigned long long)sz.QuadPart;
+    return 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    *isdir = S_ISDIR(st.st_mode);
+    *size = (unsigned long long)st.st_size;
+    return 0;
+#endif
+}
+
 static int cmd_list(const char *path)
 {
-    struct stat st;
     unsigned char *d = NULL;
     size_t n = 0;
-    if (stat(path, &st) != 0) { error("%s: %s: %s\n", g_prog, path, strerror(errno)); return -1; }
-    if (S_ISDIR(st.st_mode)) { error("%s: %s: is a directory\n", g_prog, path); return -1; }
+    unsigned long long file_size;
+    int isdir;
+    if (file_size_info(path, &file_size, &isdir) != 0) {
+        error("%s: %s: %s\n", g_prog, path, strerror(errno));
+        return -1;
+    }
+    if (isdir) { error("%s: %s: is a directory\n", g_prog, path); return -1; }
     if (read_file(path, &d, &n) != 0) return -1;
     int ours = strcmp(format_of(d, n), "unknown") != 0;
-    if (g_json) describe_json(path, d, n, (size_t)st.st_size, 0);
-    else        describe_text(path, d, n, (size_t)st.st_size, 0);
+    if (g_json) describe_json(path, d, n, (size_t)file_size, 0);
+    else        describe_text(path, d, n, (size_t)file_size, 0);
     free(d);
     return ours ? 0 : -1;
 }
 
 static int cmd_info(const char *path)
 {
-    struct stat st;
     unsigned char *d = NULL;
     size_t n = 0;
-    if (stat(path, &st) != 0) { error("%s: %s: %s\n", g_prog, path, strerror(errno)); return -1; }
+    unsigned long long file_size;
+    int isdir;
+    if (file_size_info(path, &file_size, &isdir) != 0 || isdir) {
+        error("%s: %s: %s\n", g_prog, path, isdir ? "is a directory" : strerror(errno));
+        return -1;
+    }
     if (read_file(path, &d, &n) != 0) return -1;
-    if (g_json) describe_json(path, d, n, (size_t)st.st_size, 1);
-    else        describe_text(path, d, n, (size_t)st.st_size, 1);
+    if (g_json) describe_json(path, d, n, (size_t)file_size, 1);
+    else        describe_text(path, d, n, (size_t)file_size, 1);
     free(d);
     return 0;
 }
 
 static double now_seconds(void)
 {
+#ifdef _WIN32
+    LARGE_INTEGER freq, count;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&count);
+    return (double)count.QuadPart / (double)freq.QuadPart;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
 }
 
 static int cmd_bench(const char *path)
@@ -945,6 +1165,10 @@ int main(int argc, char **argv)
     int rc = 0;
 
     g_prog = argv[0] ? argv[0] : "uflzma2";
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     if (argc < 2) { usage(stderr); return 2; }
     if (parse_common(argc, argv, &cmd, &inputs, &n_inputs) != 0) return 2;
     if (!cmd) { usage(stderr); return 2; }
@@ -960,8 +1184,15 @@ int main(int argc, char **argv)
         return 2;
     }
     if (g_output_dir) {
+        int isdir = 0;
+#ifdef _WIN32
+        DWORD attr = GetFileAttributesA(g_output_dir);
+        isdir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
         struct stat st;
-        if (stat(g_output_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        isdir = stat(g_output_dir, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+        if (!isdir) {
             error("%s: --output-dir: %s: not a directory\n", g_prog, g_output_dir);
             free(inputs);
             return 2;

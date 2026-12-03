@@ -105,9 +105,9 @@ core); for streams use `UF2_createCStream()`/`UF2_createDStream()` with `UF2_com
 [Building](https://github.com/YadeWira/ultra-fast-lzma2/wiki/Building) page covers the build
 options.
 
-A small test and bug-report command line, `uflzma2`, builds with `make cli` (`a`, `x`, `t`, `list`,
-`info`, `bench`, `selftest`). It does not replace the API; its commands and exit status are in
-[doc/CLI.md](doc/CLI.md).
+A small test and bug-report command line, `uflzma2`, builds with `make cli` on Linux and Windows
+(`a`, `x`, `t`, `list`, `info`, `bench`, `selftest`). It does not replace the API; its commands and
+exit status are in [doc/CLI.md](doc/CLI.md).
 
 ## Benchmarks
 
