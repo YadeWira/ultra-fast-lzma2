@@ -48,6 +48,13 @@ void misaligned_xz_roundtrip(void)
 
 #if defined(__i386__) && !defined(__x86_64__)
 
+/* MinGW's PE symbols carry a leading underscore; ELF's do not. */
+#  if defined(_WIN32)
+#    define MISALIGNED_SYMBOL "_misaligned_xz_roundtrip"
+#  else
+#    define MISALIGNED_SYMBOL "misaligned_xz_roundtrip"
+#  endif
+
 /* Align to 16, then leave esp at 12 mod 16, so the callee sees 8 mod 16 after
  * its return address is pushed: the alignment a Windows thread may give. */
 __attribute__((naked)) static void run_on_misaligned_stack(void)
@@ -57,7 +64,7 @@ __attribute__((naked)) static void run_on_misaligned_stack(void)
         "movl %esp, %ebp\n\t"
         "andl $-16, %esp\n\t"
         "subl $4, %esp\n\t"
-        "call misaligned_xz_roundtrip\n\t"
+        "call " MISALIGNED_SYMBOL "\n\t"
         "movl %ebp, %esp\n\t"
         "popl %ebp\n\t"
         "ret\n\t"
