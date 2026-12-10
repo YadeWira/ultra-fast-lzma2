@@ -26,7 +26,7 @@ arm64:=0
 RUN:=
 
 ifeq ($(OS),Windows_NT)
-	CFLAGS+=-DUF2_DLL_EXPORT=1
+	override CFLAGS+=-DUF2_DLL_EXPORT=1
 	LINKER_NAME=libuf-lzma2.dll
 	SONAME:=$(LINKER_NAME)
 	REAL_NAME:=$(LINKER_NAME)
@@ -63,13 +63,16 @@ ifeq ($(shell uname -s),Darwin)
 	SHARED_FLAGS:=-dynamiclib -pthread -install_name $(SONAME)
 endif
 
+# `override`: a CFLAGS= on the command line replaces the assignments above, and
+# without it these two were dropped too. The build then compiled the C decoder
+# with the assembler object sitting next to it, and exported every symbol.
 ifeq ($(x86_64),1)
-	CFLAGS+=-DLZMA2_DEC_OPT
+	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_x86_64.o
 endif
 
 ifeq ($(arm64),1)
-	CFLAGS+=-DLZMA2_DEC_OPT
+	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_arm64.o
 endif
 

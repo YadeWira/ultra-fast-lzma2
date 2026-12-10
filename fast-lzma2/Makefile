@@ -23,7 +23,7 @@ x86_64:=0
 arm64:=0
 
 ifeq ($(OS),Windows_NT)
-	CFLAGS+=-DFL2_DLL_EXPORT=1
+	override CFLAGS+=-DFL2_DLL_EXPORT=1
 	LINKER_NAME=libfast-lzma2.dll
 	SONAME:=$(LINKER_NAME)
 	REAL_NAME:=$(LINKER_NAME)
@@ -61,12 +61,12 @@ ifeq ($(shell uname -s),Darwin)
 endif
 
 ifeq ($(x86_64),1)
-	CFLAGS+=-DLZMA2_DEC_OPT
+	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_x86_64.o
 endif
 
 ifeq ($(arm64),1)
-	CFLAGS+=-DLZMA2_DEC_OPT
+	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_arm64.o
 endif
 

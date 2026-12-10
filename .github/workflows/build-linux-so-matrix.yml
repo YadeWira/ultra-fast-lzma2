@@ -16,18 +16,24 @@ jobs:
         include:
           - rid: linux-x64
             cc: gcc
-            cflags: -Wall -O2 -pthread -fPIC
+            cflags: -Wall -O2 -pthread -fPIC -fvisibility=hidden
             x86_64: "1"
+            arm64: "0"
+            decoder: asm
             packages: ""
           - rid: linux-x86
             cc: gcc -m32
-            cflags: -Wall -O2 -pthread -fPIC -m32
+            cflags: -Wall -O2 -pthread -fPIC -m32 -fvisibility=hidden
             x86_64: "0"
+            arm64: "0"
+            decoder: c
             packages: gcc-multilib libc6-dev-i386
           - rid: linux-arm64
             cc: aarch64-linux-gnu-gcc
-            cflags: -Wall -O2 -pthread -fPIC
+            cflags: -Wall -O2 -pthread -fPIC -fvisibility=hidden
             x86_64: "0"
+            arm64: "1"
+            decoder: asm
             packages: gcc-aarch64-linux-gnu
 
     steps:
@@ -46,7 +52,22 @@ jobs:
           make \
             CC="${{ matrix.cc }}" \
             CFLAGS="${{ matrix.cflags }}" \
-            x86_64=${{ matrix.x86_64 }}
+            x86_64=${{ matrix.x86_64 }} \
+            arm64=${{ matrix.arm64 }}
+
+      - name: Check the shared library
+        run: |
+          set -e
+          # only the UF2_* symbols are exported
+          test "$(nm -D --defined-only libuf-lzma2.so.1.0 | awk '$3 !~ /^UF2_/ {n++} END {print n+0}')" -eq 0
+          # the assembler decoder is the one linked, on x86_64 and ARM64. It is
+          # read from the archive: in the shared library the reference is
+          # resolved inside it and does not reach the dynamic symbol table.
+          if [ "${{ matrix.decoder }}" = "asm" ]; then
+            nm libuf-lzma2.a | grep -q ' U LZMA_decodeReal_3'
+          else
+            ! nm libuf-lzma2.a | grep -q 'LZMA_decodeReal_3'
+          fi
 
       - name: Prepare RID layout
         run: |
