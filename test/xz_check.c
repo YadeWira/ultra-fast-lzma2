@@ -773,6 +773,22 @@ int main(int argc, char **argv)
             UF2_freeDStream(ds);
         }
     }
+    {
+        /* An .xz file that lost its first four bytes starts with 5A 00, the tail
+         * of the .xz magic. Read as a native stream that is a property byte and
+         * an end marker: an empty stream, so the truncated file decoded to
+         * success with no data. Bit 6 of a property byte is never valid, and a
+         * property byte with it set is rejected. */
+        buffer const full = readFile(dir, "crc64.xz");
+        buffer const c = { full.data + 4, full.size - 4 };
+        buffer const orig = { NULL, 1 };
+        unsigned long long const size = UF2_findDecompressedSize(c.data, c.size);
+        checkDecode("truncated .xz without its magic", c, orig, EXPECT_CORRUPT, 0);
+        ++cases;
+        if (size != UF2_CONTENTSIZE_ERROR)
+            FAIL("truncated .xz: UF2_findDecompressedSize() gave %llu, expected an error", size);
+        free(full.data);
+    }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 
     /* ---- mutation ---- */

@@ -29,6 +29,9 @@
 
 FL2LIB_API unsigned long long FL2LIB_CALL FL2_findDecompressedSize(const void *src, size_t srcSize)
 {
+    /* LZMA2_getUnpackSize() skips the property byte, so it is checked here */
+    if (srcSize > 0 && (*(const BYTE*)src & FL2_PROP_RESERVED_MASK) != 0)
+        return FL2_CONTENTSIZE_ERROR;
     return LZMA2_getUnpackSize(src, srcSize);
 }
 
@@ -305,7 +308,7 @@ static size_t FL2_decompressDCtxMt(FL2_DCtx* const dctx,
 
 FL2LIB_API size_t FL2LIB_CALL FL2_initDCtx(FL2_DCtx * dctx, unsigned char prop)
 {
-    if((prop & FL2_LZMA_PROP_MASK) > 40)
+    if ((prop & FL2_PROP_RESERVED_MASK) || (prop & FL2_LZMA_PROP_MASK) > 40)
         return FL2_ERROR(corruption_detected);
 
     dctx->lzma2prop = prop;
@@ -325,6 +328,8 @@ FL2LIB_API size_t FL2LIB_CALL FL2_decompressDCtx(FL2_DCtx* dctx,
         --srcSize;
     }
 
+    if (prop & FL2_PROP_RESERVED_MASK)
+        return FL2_ERROR(corruption_detected);
 #ifndef NO_XXHASH
     BYTE const doHash = prop >> FL2_PROP_HASH_BIT;
 #endif
@@ -1161,6 +1166,8 @@ FL2LIB_API unsigned long long FL2LIB_CALL FL2_getDStreamProgress(const FL2_DStre
 static size_t FL2_initDStream_prop(FL2_DStream* const fds, BYTE prop)
 {
     fds->doHash = prop >> FL2_PROP_HASH_BIT;
+    if (prop & FL2_PROP_RESERVED_MASK)
+        return FL2_ERROR(corruption_detected);
     prop &= FL2_LZMA_PROP_MASK;
 
     /* If MT decoding is enabled and the dict is not too large, decoder init will occur elsewhere */

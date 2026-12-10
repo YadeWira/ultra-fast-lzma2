@@ -94,6 +94,9 @@ UF2LIB_API unsigned long long UF2LIB_CALL UF2_findDecompressedSize(const void *s
 {
     if (XZ_isXz(src, srcSize))
         return UF2_xzFindDecompressedSize((const BYTE*)src, srcSize);
+    /* LZMA2_getUnpackSize() skips the property byte, so it is checked here */
+    if (srcSize > 0 && (*(const BYTE*)src & UF2_PROP_RESERVED_MASK) != 0)
+        return UF2_CONTENTSIZE_ERROR;
     return LZMA2_getUnpackSize(src, srcSize);
 }
 
@@ -396,7 +399,7 @@ static size_t UF2_decompressDCtxMt(UF2_DCtx* const dctx,
 
 UF2LIB_API size_t UF2LIB_CALL UF2_initDCtx(UF2_DCtx * dctx, unsigned char prop)
 {
-    if((prop & UF2_LZMA_PROP_MASK) > 40)
+    if ((prop & UF2_PROP_RESERVED_MASK) || (prop & UF2_LZMA_PROP_MASK) > 40)
         return UF2_ERROR(corruption_detected);
 
     dctx->lzma2prop = prop;
@@ -978,6 +981,8 @@ UF2LIB_API size_t UF2LIB_CALL UF2_decompressDCtx(UF2_DCtx* dctx,
         --srcSize;
     }
 
+    if (prop & UF2_PROP_RESERVED_MASK)
+        return UF2_ERROR(corruption_detected);
 #ifndef NO_XXHASH
     BYTE const doHash = prop >> UF2_PROP_HASH_BIT;
 #endif
@@ -2153,6 +2158,8 @@ UF2LIB_API unsigned long long UF2LIB_CALL UF2_getDStreamProgress(const UF2_DStre
 static size_t UF2_initDStream_prop(UF2_DStream* const fds, BYTE prop)
 {
     BYTE const doHash = prop >> UF2_PROP_HASH_BIT;
+    if (prop & UF2_PROP_RESERVED_MASK)
+        return UF2_ERROR(corruption_detected);
     prop &= UF2_LZMA_PROP_MASK;
 
     /* Reject a bad property before anything depends on it. The hash flag in
