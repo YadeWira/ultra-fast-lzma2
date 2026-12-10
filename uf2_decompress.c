@@ -2272,7 +2272,12 @@ static size_t UF2_decompressStream_blocking(UF2_DStream* fds, UF2_outBuffer* out
         /* No progress was made */
         ++fds->loopCount;
         if (fds->loopCount > 2) {
-            UF2_cancelDStream(fds);
+            /* Only the buffers. With a timeout this runs in decompressThread,
+             * and UF2_cancelDStream() waits for that pool to fall idle: called
+             * from its own worker, that never returns. */
+#ifndef UF2_SINGLETHREAD
+            UF2_lzma2DecMt_cleanup(decmt);
+#endif
             return UF2_ERROR(buffer);
         }
     }

@@ -743,6 +743,36 @@ int main(int argc, char **argv)
         if (size != UF2_CONTENTSIZE_ERROR)
             FAIL("xz Backward Size 0x3FFFFFFF: UF2_findDecompressedSize() gave %llu, expected an error", size);
     }
+    {
+        /* A multi-threaded DStream with a timeout decodes in decompressThread.
+         * Three calls that make no progress made that worker call
+         * UF2_cancelDStream(), which waits for decompressThread to fall idle
+         * from inside its own worker: the call never returned, and freeing the
+         * stream hung. The fourth call must fail with the buffer error. */
+        UF2_DStream *const ds = UF2_createDStreamMt(4);
+        static unsigned char const prop = 0x00;    /* a native property byte, no chunk yet */
+        unsigned char out[16];
+        UF2_inBuffer input = { &prop, 1, 0 };
+        UF2_outBuffer output = { out, sizeof(out), 0 };
+        size_t r = 0;
+        ++cases;
+        if (ds == NULL || UF2_isError(UF2_setDStreamTimeout(ds, 5000))) {
+            FAIL("MT DStream with timeout: setup failed");
+        }
+        else {
+            for (int i = 0; i < 4; ++i) {
+                r = UF2_decompressStream(ds, &output, &input);
+                if (UF2_isTimedOut(r)) {
+                    /* the worker is stuck: freeing the stream would hang here */
+                    FAIL("MT DStream with timeout: call %d timed out", i + 1);
+                    exit(1);
+                }
+            }
+            if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_buffer)
+                FAIL("MT DStream with timeout: fourth call gave %s, expected the buffer error", UF2_getErrorName(r));
+            UF2_freeDStream(ds);
+        }
+    }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 
     /* ---- mutation ---- */

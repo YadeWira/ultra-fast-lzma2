@@ -1254,7 +1254,12 @@ static size_t FL2_decompressStream_blocking(FL2_DStream* fds, FL2_outBuffer* out
         /* No progress was made */
         ++fds->loopCount;
         if (fds->loopCount > 2) {
-            FL2_cancelDStream(fds);
+            /* Only the buffers. With a timeout this runs in decompressThread,
+             * and FL2_cancelDStream() waits for that pool to fall idle: called
+             * from its own worker, that never returns. */
+#ifndef FL2_SINGLETHREAD
+            FL2_lzma2DecMt_cleanup(decmt);
+#endif
             return FL2_ERROR(buffer);
         }
     }
