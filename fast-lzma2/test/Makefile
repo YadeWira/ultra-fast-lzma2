@@ -21,5 +21,8 @@ override CFLAGS+=-I../
 file_test : $(OBJ)
 	$(CC) $(CFLAGS) -pthread -o file_test$(EXT) $(OBJ) $(LIB)
 
+stream_init_test : stream_init_test.o
+	$(CC) $(CFLAGS) -pthread -o stream_init_test$(EXT) stream_init_test.o $(LIB)
+
 clean:
-	rm -f file_test$(EXT) $(OBJ)
+	rm -f file_test$(EXT) stream_init_test$(EXT) $(OBJ) stream_init_test.o

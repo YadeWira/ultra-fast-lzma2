@@ -129,6 +129,9 @@ test:libfast-lzma2
 	$(MAKE) -C ./test file_test
 	$(RUN) test/file_test radix_engine.h
 	@echo "File compression/decompression test completed."
+	$(MAKE) -C ./test stream_init_test
+	$(RUN) test/stream_init_test
+	@echo "Streaming decoder property byte test completed."
 
 .PHONY: clean
 clean:
