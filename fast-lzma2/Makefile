@@ -63,6 +63,14 @@ ifeq ($(shell uname -s),Darwin)
 	SHARED_FLAGS:=-dynamiclib -pthread -install_name $(SONAME)
 endif
 
+# macOS Intel is not supported: the x86_64 assembler decoder is GNU as syntax, which
+# clang (the only assembler macOS has) rejects, and it has no Mach-O symbol name.
+ifeq ($(shell uname -s),Darwin)
+ifeq ($(PROC_ARCH),x86_64)
+$(error macOS Intel (x86_64) is not supported)
+endif
+endif
+
 ifeq ($(x86_64),1)
 	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_x86_64.o

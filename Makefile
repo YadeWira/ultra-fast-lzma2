@@ -71,6 +71,14 @@ ifeq ($(shell uname -s),Darwin)
 	SHARED_FLAGS:=-dynamiclib -pthread -install_name $(SONAME)
 endif
 
+# macOS Intel is not supported: the x86_64 assembler decoder is GNU as syntax, which
+# clang (the only assembler macOS has) rejects, and it has no Mach-O symbol name.
+ifeq ($(shell uname -s),Darwin)
+ifeq ($(PROC_ARCH),x86_64)
+$(error macOS Intel (x86_64) is not supported)
+endif
+endif
+
 # `override`: a CFLAGS= on the command line replaces the assignments above, and
 # without it these two were dropped too. The build then compiled the C decoder
 # with the assembler object sitting next to it, and exported every symbol.

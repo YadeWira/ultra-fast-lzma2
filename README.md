@@ -165,7 +165,8 @@ system, the level and, if possible, the smallest input that reproduces it.
     make CC=aarch64-linux-gnu-gcc arm64=1   # cross-compile for ARM64
     make x86_64=0 arm64=0             # force the C decoder
 
-On macOS (Apple Silicon) `make` links a `.dylib` and uses the ARM64 assembler decoder. The
+On macOS (Apple Silicon) `make` links a `.dylib` and uses the ARM64 assembler decoder. macOS Intel (x86_64)
+is not supported: `make` stops with an error. The
 `fast-lzma2/` subdirectory has its own build and tests. Details in
 [Building](https://github.com/YadeWira/ultra-fast-lzma2/wiki/Building).
 
