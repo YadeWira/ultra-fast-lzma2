@@ -632,7 +632,7 @@ static int verify_roundtrip(const unsigned char *src, size_t src_size,
     free(check);
     if (!ok) {
         error("%s: the output does not round-trip; this is a bug in uflzma2\n", g_prog);
-        return -1;
+        return 3;      /* exit status 3: a bug in the tool */
     }
     return 0;
 }
@@ -662,7 +662,7 @@ static void usage(FILE *f)
         "  -th N, --threads=N threads (default 1)\n"
         "  -q, --quiet        hide warnings; -qq also hides errors\n"
         "  -n, --dry-run      do everything but write\n"
-        "  --max-output=SIZE  refuse a declared output above SIZE (K/M/G, 0 = no limit)\n"
+        "  --max-output=SIZE  refuse a declared output above SIZE (K/M/G, 0 = no limit); also --max-memory\n"
         "  --stdout           write the output to stdout\n"
         "  -                  read from stdin\n"
         "  --xz               write .xz (default: the native LZMA2 framing)\n"
@@ -670,7 +670,7 @@ static void usage(FILE *f)
         "  --level=N          compression level 1-11 (default 6)\n"
         "  --json             one JSON object per file (list, info)\n"
         "  --color=WHEN       auto, always or never\n"
-        "  --progress=WHEN    auto, always or never\n",
+        "  --progress=WHEN    auto, always or never; --no-progress is --progress=never\n",
         g_prog);
 }
 
@@ -716,9 +716,13 @@ static int cmd_compress(const char *path)
             spinner_stop(&sp, sp_on);
             goto done;
         }
-        if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) {
-            spinner_stop(&sp, sp_on);
-            goto done;
+        if (g_verify) {
+            int const v = verify_roundtrip(src, src_size, cmp, cmp_size);
+            if (v != 0) {
+                spinner_stop(&sp, sp_on);
+                rc = v;      /* 3: the output does not round-trip */
+                goto done;
+            }
         }
         spinner_stop(&sp, sp_on);
         if (fwrite(cmp, 1, cmp_size, stdout) != cmp_size) {
@@ -742,9 +746,13 @@ static int cmd_compress(const char *path)
         spinner_stop(&sp, sp_on);
         goto done;
     }
-    if (g_verify && verify_roundtrip(src, src_size, cmp, cmp_size) != 0) {
-        spinner_stop(&sp, sp_on);
-        goto done;
+    if (g_verify) {
+        int const v = verify_roundtrip(src, src_size, cmp, cmp_size);
+        if (v != 0) {
+            spinner_stop(&sp, sp_on);
+            rc = v;      /* 3: the output does not round-trip */
+            goto done;
+        }
     }
     spinner_stop(&sp, sp_on);
     if (g_dry_run) {
@@ -959,7 +967,7 @@ static int cmd_info(const char *path)
     unsigned char *d = NULL;
     size_t n = 0;
     unsigned long long file_size;
-    int isdir;
+    int isdir = 0;     /* file_size_info() leaves it unset when it fails */
     if (file_size_info(path, &file_size, &isdir) != 0 || isdir) {
         error("%s: %s: %s\n", g_prog, path, isdir ? "is a directory" : strerror(errno));
         return -1;
@@ -1230,7 +1238,8 @@ int main(int argc, char **argv)
         else if (strcmp(cmd, "list") == 0) r = cmd_list(path);
         else if (strcmp(cmd, "info") == 0) r = cmd_info(path);
         else r = cmd_bench(path);
-        if (r != 0) rc = 1;
+        if (r == 3) rc = 3;               /* a bug in the tool outranks a file that failed */
+        else if (r != 0 && rc == 0) rc = 1;
     }
     free(inputs);
     return rc;

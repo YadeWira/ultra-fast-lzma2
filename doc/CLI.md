@@ -41,7 +41,7 @@ console's VT mode when it has one, and the progress spinner has its own thread.
 | `--no-verify` | do not decode the output before writing it |
 | `--json` | `list` and `info`: one JSON object per line on stdout |
 | `--level=N` | compression level 1-11 (default 6) |
-| `--color=auto|always|never` | ANSI color on stderr; `NO_COLOR` and `TERM=dumb` turn it off |
+| `--color=auto|always|never` | ANSI color on stderr; `NO_COLOR` and `TERM=dumb` turn it off unless `--color=always` |
 | `--progress=auto|always|never`, `--no-progress` | spinner on stderr while a file is compressed or decompressed; auto = only on a TTY, never with `-q` or `--json` |
 
 Values take `=` or a space. Options may appear before or after the command and the files; `--`

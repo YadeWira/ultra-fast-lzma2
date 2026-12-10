@@ -45,6 +45,8 @@ run "$B" a -th4 f.txt && bad "-th4 accepted" || ok "-th4 refused"
 
 printf 'not a stream' > junk
 "$B" info junk >/dev/null 2>&1 && ok "info on a foreign file exits 0" || bad "info on a foreign file"
+"$B" info missing.txt >/dev/null 2>err.txt && bad "info on a missing file exits 0" || ok "info on a missing file exits 1"
+grep -q 'is a directory' err.txt && bad "info on a missing file reports a directory" || ok "info on a missing file reports the error"
 "$B" list junk >/dev/null 2>&1 && bad "list on a foreign file exits 0" || ok "list on a foreign file exits 1"
 
 "$B" a --threads 999999 f.txt >/dev/null 2>&1 && bad "--threads out of range accepted" || ok "--threads out of range refused"
