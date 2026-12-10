@@ -27,6 +27,12 @@
 #include <string.h>
 #include "uf-lzma2.h"
 #include "uf2_errors.h"
+#ifndef UF2_SINGLETHREAD
+#include "uf2_threading.h"
+#if !defined(_WIN32)
+#include <time.h>
+#endif
+#endif
 
 #define MIN_LEN(a, b) ((a) < (b) ? (a) : (b))
 
@@ -469,6 +475,34 @@ static void mutate(const char *name, buffer c, buffer orig, size_t stride)
     free(out);
 }
 
+#ifndef UF2_SINGLETHREAD
+/* ---------- UF2_cancelDStream() from another thread ---------- */
+
+static UF2_DStream *cancelTarget;
+
+static void delayMs(unsigned ms)
+{
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
+/* Cancels the stream that the main thread is decoding. The delay lets the main
+ * thread queue the job first, so that the canceler finds the pool busy. */
+static void *cancelFromOtherThread(void *arg)
+{
+    (void)arg;
+    delayMs(1);
+    UF2_cancelDStream(cancelTarget);
+    return NULL;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -789,6 +823,58 @@ int main(int argc, char **argv)
             FAIL("truncated .xz: UF2_findDecompressedSize() gave %llu, expected an error", size);
         free(full.data);
     }
+#ifndef UF2_SINGLETHREAD
+    {
+        /* UF2_cancelDStream() from another thread, while the caller waits in
+         * UF2_decompressStream() for the decompression thread. Both wait for
+         * that pool to fall idle, and when the job finished the pool woke only
+         * one of them: the caller's timeout wait took the wakeup, and the
+         * canceler stayed blocked for a pool that was already idle, so the
+         * join below never returned. The pool now wakes every waiter. */
+        buffer const orig = makeInput(16 << 20);
+        buffer const c = compressXz(orig, 1, 0, 0, 4, 0);
+        unsigned char *const out = (unsigned char *)malloc(orig.size);
+        ++cases;
+        if (out == NULL || c.data == NULL) {
+            FAIL("cancel from another thread: setup failed");
+        }
+        else {
+            for (int i = 0; i < 4; ++i) {
+                UF2_DStream *const ds = UF2_createDStreamMt(4);
+                UF2_pthread_t th;
+                UF2_inBuffer input = { c.data, c.size, 0 };
+                UF2_outBuffer output = { out, orig.size, 0 };
+                size_t r;
+                if (ds == NULL) {
+                    FAIL("cancel from another thread: setup failed");
+                    break;
+                }
+                cancelTarget = ds;
+                if (UF2_isError(UF2_setDStreamTimeout(ds, 30000))
+                    || UF2_pthread_create(&th, NULL, cancelFromOtherThread, NULL) != 0) {
+                    FAIL("cancel from another thread: setup failed");
+                    UF2_freeDStream(ds);
+                    break;
+                }
+                r = UF2_decompressStream(ds, &output, &input);
+                if (UF2_isTimedOut(r)) {
+                    /* the worker is stuck: joining or freeing would hang here */
+                    FAIL("cancel from another thread: timed out");
+                    exit(1);
+                }
+                UF2_pthread_join(th, NULL);
+                if (UF2_isError(r) && UF2_getErrorCode(r) != UF2_error_canceled)
+                    FAIL("cancel from another thread: %s", UF2_getErrorName(r));
+                else if (r == 0 && (output.pos != orig.size || memcmp(out, orig.data, orig.size) != 0))
+                    FAIL("cancel from another thread: finished with wrong output");
+                UF2_freeDStream(ds);
+            }
+        }
+        free(out);
+        free(c.data);
+        free(orig.data);
+    }
+#endif
     printf("regressions: %d cases, %d failures\n", cases, failures);
 
     /* ---- mutation ---- */
