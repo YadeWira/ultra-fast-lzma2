@@ -554,6 +554,13 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressCCtx(FL2_CCtx* cctx,
     const void* src, size_t srcSize,
     int compressionLevel)
 {
+    /* A NULL buffer is only valid with no bytes to read or to write:
+     * the pointer would be dereferenced. */
+    if (src == NULL && srcSize != 0)
+        return FL2_ERROR(srcSize_wrong);
+    if (dst == NULL && dstCapacity != 0)
+        return FL2_ERROR(dstSize_tooSmall);
+
     if (dstCapacity < 2U - cctx->params.omitProp) /* empty LZMA2 stream is byte sequence {0, 0} */
         return FL2_ERROR(dstSize_tooSmall);
 
@@ -992,6 +999,10 @@ static int FL2_hasOutput(const FL2_CStream *fcs) { return fcs->outThread < fcs->
  */
 FL2LIB_API size_t FL2LIB_CALL FL2_copyCStreamOutput(FL2_CStream* fcs, FL2_outBuffer *output)
 {
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
+
     for (; fcs->outThread < fcs->threadCount; ++fcs->outThread) {
         const BYTE* const outBuf = RMF_getTableAsOutputBuffer(fcs->matchTable, fcs->jobs[fcs->outThread].block.start) + fcs->outPos;
         BYTE* const dstBuf = (BYTE*)output->dst + output->pos;
@@ -1068,6 +1079,13 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressStream(FL2_CStream* fcs, FL2_outBuffer
 {
     if (!fcs->lockParams)
         return FL2_ERROR(init_missing);
+
+    /* A NULL buffer is only valid with no bytes left to read or to write:
+     * the pointer would be dereferenced. */
+    if (input->src == NULL && input->size != input->pos)
+        return FL2_ERROR(srcSize_wrong);
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
 
     size_t const prevIn = input->pos;
     size_t const prevOut = (output != NULL) ? output->pos : 0;
@@ -1244,6 +1262,10 @@ FL2LIB_API size_t FL2LIB_CALL FL2_flushStream(FL2_CStream* fcs, FL2_outBuffer *o
     if (!fcs->lockParams)
         return FL2_ERROR(init_missing);
 
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
+
     size_t const prevOut = (output != NULL) ? output->pos : 0;
 
     if (output != NULL && !FL2_asyncRunning(fcs) && fcs->outThread < fcs->threadCount)
@@ -1266,6 +1288,10 @@ FL2LIB_API size_t FL2LIB_CALL FL2_endStream(FL2_CStream* fcs, FL2_outBuffer *out
 {
     if (!fcs->endMarked && !fcs->lockParams)
         return FL2_ERROR(init_missing);
+
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
 
     size_t const prevOut = (output != NULL) ? output->pos : 0;
     

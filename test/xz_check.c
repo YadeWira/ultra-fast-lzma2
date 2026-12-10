@@ -46,6 +46,13 @@ static int cases = 0;
 
 #define FAIL(...) do { printf("FAIL: " __VA_ARGS__); printf("\n"); ++failures; } while (0)
 
+/* A call that must fail with a given error code. */
+#define EXPECT_ERR(what, call, err) do { \
+    size_t const r_ = (call); \
+    if (!UF2_isError(r_) || UF2_getErrorCode(r_) != (err)) \
+        FAIL("%s: gave %s, expected " #err, what, UF2_isError(r_) ? UF2_getErrorName(r_) : "no error"); \
+} while (0)
+
 static buffer readFile(const char *dir, const char *name)
 {
     char path[4096];
@@ -875,6 +882,70 @@ int main(int argc, char **argv)
         free(orig.data);
     }
 #endif
+    {
+        /* A NULL buffer with a non-zero size is a caller error, and every entry
+         * point used to dereference the pointer. Each must return an error
+         * instead; a NULL buffer with a zero size is still valid. */
+        static unsigned char const src[] = "0123456789";
+        unsigned char good[64];
+        unsigned char out[64];
+        size_t const goodSize = UF2_compress(good, sizeof(good), src, sizeof(src) - 1, 1);
+        UF2_inBuffer in10 = { src, sizeof(src) - 1, 0 };
+        UF2_inBuffer inGood = { good, goodSize, 0 };
+        UF2_inBuffer nullIn = { NULL, 1, 0 };
+        UF2_outBuffer nullOut = { NULL, 8, 0 };
+        UF2_outBuffer ob = { out, sizeof(out), 0 };
+        UF2_CCtx *cctx;
+        UF2_DCtx *dctx;
+        UF2_CStream *fcs;
+        UF2_DStream *fds;
+        ++cases;
+        if (UF2_isError(goodSize))
+            FAIL("NULL buffers: setup failed");
+        else {
+            /* a NULL source */
+            if (UF2_findDecompressedSize(NULL, 1) != UF2_CONTENTSIZE_ERROR)
+                FAIL("UF2_findDecompressedSize(NULL, 1): expected an error");
+            EXPECT_ERR("UF2_decompress(dst, cap, NULL, 1)", UF2_decompress(out, sizeof(out), NULL, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressMt(dst, cap, NULL, 1, 2)", UF2_decompressMt(out, sizeof(out), NULL, 1, 2), UF2_error_srcSize_wrong);
+            dctx = UF2_createDCtx();
+            EXPECT_ERR("UF2_decompressDCtx(dctx, dst, cap, NULL, 1)", UF2_decompressDCtx(dctx, out, sizeof(out), NULL, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressDCtx(dctx, NULL, cap, valid)", UF2_decompressDCtx(dctx, NULL, sizeof(out), good, goodSize), UF2_error_dstSize_tooSmall);
+            UF2_freeDCtx(dctx);
+            EXPECT_ERR("UF2_compress(dst, cap, NULL, 1, 1)", UF2_compress(out, sizeof(out), NULL, 1, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_compressMt(dst, cap, NULL, 1, 1, 2)", UF2_compressMt(out, sizeof(out), NULL, 1, 1, 2), UF2_error_srcSize_wrong);
+            cctx = UF2_createCCtx();
+            EXPECT_ERR("UF2_compressCCtx(cctx, dst, cap, NULL, 1, 1)", UF2_compressCCtx(cctx, out, sizeof(out), NULL, 1, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_compressCCtx(cctx, NULL, cap, src, 10, 1)", UF2_compressCCtx(cctx, NULL, sizeof(out), src, sizeof(src) - 1, 1), UF2_error_dstSize_tooSmall);
+            UF2_freeCCtx(cctx);
+            /* a NULL destination */
+            EXPECT_ERR("UF2_decompress(NULL, cap, valid)", UF2_decompress(NULL, sizeof(out), good, goodSize), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_decompressMt(NULL, cap, valid, 2)", UF2_decompressMt(NULL, sizeof(out), good, goodSize, 2), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_compress(NULL, cap, src, 10, 1)", UF2_compress(NULL, sizeof(out), src, sizeof(src) - 1, 1), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_compressMt(NULL, cap, src, 10, 1, 2)", UF2_compressMt(NULL, sizeof(out), src, sizeof(src) - 1, 1, 2), UF2_error_dstSize_tooSmall);
+            /* the streaming functions */
+            fcs = UF2_createCStream();
+            UF2_initCStream(fcs, 1);
+            EXPECT_ERR("UF2_compressStream(in = {NULL, 1})", UF2_compressStream(fcs, &ob, &nullIn), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_compressStream(out = {NULL, 8})", UF2_compressStream(fcs, &nullOut, &in10), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_flushStream(out = {NULL, 8})", UF2_flushStream(fcs, &nullOut), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_endStream(out = {NULL, 8})", UF2_endStream(fcs, &nullOut), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_copyCStreamOutput(out = {NULL, 8})", UF2_copyCStreamOutput(fcs, &nullOut), UF2_error_dstSize_tooSmall);
+            UF2_freeCStream(fcs);
+            fds = UF2_createDStream();
+            UF2_initDStream(fds);
+            EXPECT_ERR("UF2_decompressStream(in = {NULL, 1})", UF2_decompressStream(fds, &ob, &nullIn), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressStream(out = {NULL, 8})", UF2_decompressStream(fds, &nullOut, &inGood), UF2_error_dstSize_tooSmall);
+            UF2_freeDStream(fds);
+            /* with a timeout the job would run in decompressThread */
+            fds = UF2_createDStreamMt(4);
+            UF2_initDStream(fds);
+            UF2_setDStreamTimeout(fds, 5000);
+            EXPECT_ERR("UF2_decompressStream with timeout (in = {NULL, 1})", UF2_decompressStream(fds, &ob, &nullIn), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressStream with timeout (out = {NULL, 8})", UF2_decompressStream(fds, &nullOut, &inGood), UF2_error_dstSize_tooSmall);
+            UF2_freeDStream(fds);
+        }
+    }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 
     /* ---- mutation ---- */

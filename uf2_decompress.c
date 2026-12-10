@@ -92,6 +92,9 @@ static unsigned long long UF2_xzFindDecompressedSize(const BYTE *in, size_t size
 
 UF2LIB_API unsigned long long UF2LIB_CALL UF2_findDecompressedSize(const void *src, size_t srcSize)
 {
+    /* A NULL source is only valid for an empty input */
+    if (src == NULL && srcSize != 0)
+        return UF2_CONTENTSIZE_ERROR;
     if (XZ_isXz(src, srcSize))
         return UF2_xzFindDecompressedSize((const BYTE*)src, srcSize);
     /* LZMA2_getUnpackSize() skips the property byte, so it is checked here */
@@ -968,6 +971,13 @@ UF2LIB_API size_t UF2LIB_CALL UF2_decompressDCtx(UF2_DCtx* dctx,
 {
     BYTE prop = dctx->lzma2prop;
     const BYTE *srcBuf = src;
+
+    /* A NULL buffer is only valid with no bytes to read or to write:
+     * the pointer would be dereferenced. */
+    if (src == NULL && srcSize != 0)
+        return UF2_ERROR(srcSize_wrong);
+    if (dst == NULL && dstCapacity != 0)
+        return UF2_ERROR(dstSize_tooSmall);
 
     if (prop == LZMA2_PROP_UNINITIALIZED) {
         /* 0xFD opens every .xz file and can never be a native property byte, so the
@@ -2318,6 +2328,13 @@ static void UF2_decompressStream_async(void* const jobDescription, ptrdiff_t con
 
 UF2LIB_API size_t UF2LIB_CALL UF2_decompressStream(UF2_DStream* fds, UF2_outBuffer* output, UF2_inBuffer* input)
 {
+    /* A NULL buffer is only valid with no bytes left to read or to write:
+     * the pointer would be dereferenced. */
+    if (input->src == NULL && input->size != input->pos)
+        return UF2_ERROR(srcSize_wrong);
+    if (output->dst == NULL && output->size != output->pos)
+        return UF2_ERROR(dstSize_tooSmall);
+
     fds->streamTotal += fds->progress;
     fds->progress = 0;
 

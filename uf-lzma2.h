@@ -70,6 +70,14 @@ UF2LIB_API const char* UF2LIB_CALL UF2_versionString(void);
 #define UF2_MAXTHREADS 200
 
 
+/*------   Buffers   ------*/
+/* A NULL `src` or `dst` is only valid when its size is zero: an empty input, or
+ * no room in the output. With a non-zero size, every function that takes a
+ * buffer returns an error code (UF2_CONTENTSIZE_ERROR for
+ * UF2_findDecompressedSize()) instead of dereferencing the pointer. For the
+ * streaming functions the size is what is left to read or to write: `size - pos`. */
+
+
 /***************************************
 *  Simple API
 ***************************************/

@@ -29,6 +29,9 @@
 
 FL2LIB_API unsigned long long FL2LIB_CALL FL2_findDecompressedSize(const void *src, size_t srcSize)
 {
+    /* A NULL source is only valid for an empty input */
+    if (src == NULL && srcSize != 0)
+        return FL2_CONTENTSIZE_ERROR;
     /* LZMA2_getUnpackSize() skips the property byte, so it is checked here */
     if (srcSize > 0 && (*(const BYTE*)src & FL2_PROP_RESERVED_MASK) != 0)
         return FL2_CONTENTSIZE_ERROR;
@@ -321,6 +324,13 @@ FL2LIB_API size_t FL2LIB_CALL FL2_decompressDCtx(FL2_DCtx* dctx,
 {
     BYTE prop = dctx->lzma2prop;
     const BYTE *srcBuf = src;
+
+    /* A NULL buffer is only valid with no bytes to read or to write:
+     * the pointer would be dereferenced. */
+    if (src == NULL && srcSize != 0)
+        return FL2_ERROR(srcSize_wrong);
+    if (dst == NULL && dstCapacity != 0)
+        return FL2_ERROR(dstSize_tooSmall);
 
     if (prop == LZMA2_PROP_UNINITIALIZED) {
         prop = *(const BYTE*)src;
@@ -1298,6 +1308,13 @@ static void FL2_decompressStream_async(void* const jobDescription, ptrdiff_t con
 
 FL2LIB_API size_t FL2LIB_CALL FL2_decompressStream(FL2_DStream* fds, FL2_outBuffer* output, FL2_inBuffer* input)
 {
+    /* A NULL buffer is only valid with no bytes left to read or to write:
+     * the pointer would be dereferenced. */
+    if (input->src == NULL && input->size != input->pos)
+        return FL2_ERROR(srcSize_wrong);
+    if (output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
+
     fds->streamTotal += fds->progress;
     fds->progress = 0;
 
