@@ -1377,7 +1377,10 @@ size_t LZMA2_decodeToBuf(LZMA2_DCtx *const p, BYTE *dest, size_t *const dest_len
         in_size -= in_cur;
         *src_len += in_cur;
         out_cur = p->dic_pos - dic_pos;
-        memcpy(dest, p->dic + dic_pos, out_cur);
+        /* Nothing decoded yet leaves p->dic NULL and dic_pos 0: adding 0 to a NULL
+         * pointer is undefined, and so is a memcpy() of 0 bytes from it. */
+        if (out_cur != 0)
+            memcpy(dest, p->dic + dic_pos, out_cur);
         dest += out_cur;
         out_size -= out_cur;
         *dest_len += out_cur;

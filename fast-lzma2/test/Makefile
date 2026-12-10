@@ -1,5 +1,5 @@
 OBJ=file_test.o
-LIB:=-static -L../ -lfast-lzma2	
+LIB:=-L../ -lfast-lzma2
 
 CFLAGS:=-Wall -O1 -pthread
 CC:=gcc
@@ -8,11 +8,18 @@ EXT:=
 ifeq ($(OS),Windows_NT)
 	EXT:=.exe
 	LIB:=../libfast-lzma2.dll
+else
+# -static does not mix with the sanitizer runtimes
+ifeq (,$(findstring sanitize,$(CFLAGS)))
+	LIB+=-static
 endif
-CFLAGS+=-I../
+endif
+# `override`: a CFLAGS= on the command line replaces the assignment above, and
+# without it the include path was dropped.
+override CFLAGS+=-I../
 
 file_test : $(OBJ)
-	$(CC) -pthread -o file_test$(EXT) $(OBJ) $(LIB)
+	$(CC) $(CFLAGS) -pthread -o file_test$(EXT) $(OBJ) $(LIB)
 
 clean:
 	rm -f file_test$(EXT) $(OBJ)

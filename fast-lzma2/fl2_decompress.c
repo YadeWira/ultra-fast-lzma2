@@ -29,6 +29,12 @@
 
 FL2LIB_API unsigned long long FL2LIB_CALL FL2_findDecompressedSize(const void *src, size_t srcSize)
 {
+    /* A NULL source is only valid for an empty input */
+    if (src == NULL && srcSize != 0)
+        return FL2_CONTENTSIZE_ERROR;
+    /* LZMA2_getUnpackSize() skips the property byte, so it is checked here */
+    if (srcSize > 0 && (*(const BYTE*)src & FL2_PROP_RESERVED_MASK) != 0)
+        return FL2_CONTENTSIZE_ERROR;
     return LZMA2_getUnpackSize(src, srcSize);
 }
 
@@ -305,7 +311,7 @@ static size_t FL2_decompressDCtxMt(FL2_DCtx* const dctx,
 
 FL2LIB_API size_t FL2LIB_CALL FL2_initDCtx(FL2_DCtx * dctx, unsigned char prop)
 {
-    if((prop & FL2_LZMA_PROP_MASK) > 40)
+    if ((prop & FL2_PROP_RESERVED_MASK) || (prop & FL2_LZMA_PROP_MASK) > 40)
         return FL2_ERROR(corruption_detected);
 
     dctx->lzma2prop = prop;
@@ -319,12 +325,21 @@ FL2LIB_API size_t FL2LIB_CALL FL2_decompressDCtx(FL2_DCtx* dctx,
     BYTE prop = dctx->lzma2prop;
     const BYTE *srcBuf = src;
 
+    /* A NULL buffer is only valid with no bytes to read or to write:
+     * the pointer would be dereferenced. */
+    if (src == NULL && srcSize != 0)
+        return FL2_ERROR(srcSize_wrong);
+    if (dst == NULL && dstCapacity != 0)
+        return FL2_ERROR(dstSize_tooSmall);
+
     if (prop == LZMA2_PROP_UNINITIALIZED) {
         prop = *(const BYTE*)src;
         ++srcBuf;
         --srcSize;
     }
 
+    if (prop & FL2_PROP_RESERVED_MASK)
+        return FL2_ERROR(corruption_detected);
 #ifndef NO_XXHASH
     BYTE const doHash = prop >> FL2_PROP_HASH_BIT;
 #endif
@@ -435,7 +450,7 @@ typedef struct
     size_t memLimit;
     BYTE isFinal;
     BYTE failState;
-    BYTE canceled;
+    FL2_atomic canceled;
     BYTE prop;
 #ifndef NO_XXHASH
     XXH32_canonical_t hash;
@@ -595,7 +610,7 @@ static void FL2_lzma2DecMt_init(FL2_decMt *const decmt)
         decmt->cur = NULL;
         decmt->failState = 0;
         decmt->isFinal = 0;
-        decmt->canceled = 0;
+        FL2_atomic_store(decmt->canceled, 0);
         decmt->memTotal = 0;
         FL2_freeOutputBuffers(decmt);
         LZMA2_freeExtraInbufNodes(decmt);
@@ -732,7 +747,7 @@ static size_t FL2_decompressBlockMt(FL2_DStream* const fds, size_t const thread)
     /* Flag to indicate this block ends with the terminator */
     BYTE const last = decmt->isFinal && (thread == decmt->numThreads - 1);
 
-    while (!decmt->canceled) {
+    while (!FL2_atomic_load(decmt->canceled)) {
         size_t srcSize = cur->length - inPos;
         size_t const dicPos = dec->dic_pos;
 
@@ -759,7 +774,7 @@ static size_t FL2_decompressBlockMt(FL2_DStream* const fds, size_t const thread)
         }
     }
 
-    if (decmt->canceled)
+    if (FL2_atomic_load(decmt->canceled))
         return FL2_ERROR(canceled);
 
     return FL2_error_no_error;
@@ -1143,11 +1158,11 @@ FL2LIB_API void FL2LIB_CALL FL2_cancelDStream(FL2_DStream *fds)
        A single-threaded stream may still have a decompressThread here (a timeout
        creates one), and it must not dereference a NULL decmt. */
     if (fds->decompressThread != NULL && fds->decmt != NULL) {
-        fds->decmt->canceled = 1;
+        FL2_atomic_store(fds->decmt->canceled, 1);
 
         FL2POOL_waitAll(fds->decompressThread, 0);
 
-        fds->decmt->canceled = 0;
+        FL2_atomic_store(fds->decmt->canceled, 0);
     }
     FL2_lzma2DecMt_cleanup(fds->decmt);
 #endif
@@ -1161,6 +1176,8 @@ FL2LIB_API unsigned long long FL2LIB_CALL FL2_getDStreamProgress(const FL2_DStre
 static size_t FL2_initDStream_prop(FL2_DStream* const fds, BYTE prop)
 {
     fds->doHash = prop >> FL2_PROP_HASH_BIT;
+    if (prop & FL2_PROP_RESERVED_MASK)
+        return FL2_ERROR(corruption_detected);
     prop &= FL2_LZMA_PROP_MASK;
 
     /* If MT decoding is enabled and the dict is not too large, decoder init will occur elsewhere */
@@ -1254,7 +1271,12 @@ static size_t FL2_decompressStream_blocking(FL2_DStream* fds, FL2_outBuffer* out
         /* No progress was made */
         ++fds->loopCount;
         if (fds->loopCount > 2) {
-            FL2_cancelDStream(fds);
+            /* Only the buffers. With a timeout this runs in decompressThread,
+             * and FL2_cancelDStream() waits for that pool to fall idle: called
+             * from its own worker, that never returns. */
+#ifndef FL2_SINGLETHREAD
+            FL2_lzma2DecMt_cleanup(decmt);
+#endif
             return FL2_ERROR(buffer);
         }
     }
@@ -1286,6 +1308,13 @@ static void FL2_decompressStream_async(void* const jobDescription, ptrdiff_t con
 
 FL2LIB_API size_t FL2LIB_CALL FL2_decompressStream(FL2_DStream* fds, FL2_outBuffer* output, FL2_inBuffer* input)
 {
+    /* A NULL buffer is only valid with no bytes left to read or to write:
+     * the pointer would be dereferenced. */
+    if (input->src == NULL && input->size != input->pos)
+        return FL2_ERROR(srcSize_wrong);
+    if (output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
+
     fds->streamTotal += fds->progress;
     fds->progress = 0;
 

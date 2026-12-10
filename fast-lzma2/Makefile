@@ -7,6 +7,9 @@ CC:=gcc
 AR:=ar -rcs
 RM:=rm -rf
 
+# runs the test program through a wrapper, for example RUN=qemu-aarch64 after a cross build
+RUN:=
+
 ASFLAGS :=
 
 SONAME:=libfast-lzma2.so.1
@@ -23,7 +26,7 @@ x86_64:=0
 arm64:=0
 
 ifeq ($(OS),Windows_NT)
-	CFLAGS+=-DFL2_DLL_EXPORT=1
+	override CFLAGS+=-DFL2_DLL_EXPORT=1
 	LINKER_NAME=libfast-lzma2.dll
 	SONAME:=$(LINKER_NAME)
 	REAL_NAME:=$(LINKER_NAME)
@@ -61,12 +64,12 @@ ifeq ($(shell uname -s),Darwin)
 endif
 
 ifeq ($(x86_64),1)
-	CFLAGS+=-DLZMA2_DEC_OPT
+	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_x86_64.o
 endif
 
 ifeq ($(arm64),1)
-	CFLAGS+=-DLZMA2_DEC_OPT
+	override CFLAGS+=-DLZMA2_DEC_OPT
 	OBJ+=lzma_dec_arm64.o
 endif
 
@@ -116,7 +119,7 @@ endif
 .PHONY: test
 test:libfast-lzma2
 	$(MAKE) -C ./test file_test
-	test/file_test radix_engine.h
+	$(RUN) test/file_test radix_engine.h
 	@echo "File compression/decompression test completed."
 
 .PHONY: clean

@@ -260,7 +260,7 @@ static void FL2_initProgress(FL2_CCtx* const cctx)
     cctx->progressIn = 0;
     cctx->streamCsize += cctx->progressOut;
     cctx->progressOut = 0;
-    cctx->canceled = 0;
+    FL2_atomic_store(cctx->canceled, 0);
 }
 
 /* FL2_compressCurBlock_blocking() :
@@ -298,7 +298,7 @@ static size_t FL2_compressCurBlock_blocking(FL2_CCtx* const cctx, int const stre
     /* initialize to length 2 */
     RMF_initTable(cctx->matchTable, cctx->curBlock.data, cctx->curBlock.end);
 
-    if (cctx->canceled) {
+    if (FL2_atomic_load(cctx->canceled)) {
         RMF_resetIncompleteBuild(cctx->matchTable);
         return FL2_ERROR(canceled);
     }
@@ -554,6 +554,13 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressCCtx(FL2_CCtx* cctx,
     const void* src, size_t srcSize,
     int compressionLevel)
 {
+    /* A NULL buffer is only valid with no bytes to read or to write:
+     * the pointer would be dereferenced. */
+    if (src == NULL && srcSize != 0)
+        return FL2_ERROR(srcSize_wrong);
+    if (dst == NULL && dstCapacity != 0)
+        return FL2_ERROR(dstSize_tooSmall);
+
     if (dstCapacity < 2U - cctx->params.omitProp) /* empty LZMA2 stream is byte sequence {0, 0} */
         return FL2_ERROR(dstSize_tooSmall);
 
@@ -579,8 +586,10 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressCCtx(FL2_CCtx* cctx,
 
     size_t const cSize = FL2_compressBuffer(cctx, src, srcSize, dst, dstCapacity);
 
-    if (FL2_isError(cSize))
+    if (FL2_isError(cSize)) {
+        FL2_endFrame(cctx);
         return cSize;
+    }
 
     BYTE* dstBuf = dst;
     BYTE* const end = dstBuf + dstCapacity;
@@ -591,20 +600,26 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressCCtx(FL2_CCtx* cctx,
      * none at all: it used to get one anyway, so an empty raw stream was malformed
      * and one byte longer than the capacity the check above allows. */
     if (cSize == 0 && !cctx->params.omitProp) {
-        if (dstBuf >= end)
+        if (dstBuf >= end) {
+            FL2_endFrame(cctx);
             return FL2_ERROR(dstSize_tooSmall);
+        }
         *dstBuf++ = FL2_getProp(cctx, 0);
     }
-    if (dstBuf >= end)
+    if (dstBuf >= end) {
+        FL2_endFrame(cctx);
         return FL2_ERROR(dstSize_tooSmall);
+    }
     *dstBuf++ = LZMA2_END_MARKER;
 
 #ifndef NO_XXHASH
     if (cctx->params.doXXH && !cctx->params.omitProp) {
         XXH32_canonical_t canonical;
         DEBUGLOG(5, "Writing hash");
-        if(end - dstBuf < XXHASH_SIZEOF)
+        if(end - dstBuf < XXHASH_SIZEOF) {
+            FL2_endFrame(cctx);
             return FL2_ERROR(dstSize_tooSmall);
+        }
         XXH32_canonicalFromHash(&canonical, XXH32(src, srcSize, 0));
         memcpy(dstBuf, &canonical, XXHASH_SIZEOF);
         dstBuf += XXHASH_SIZEOF;
@@ -992,6 +1007,10 @@ static int FL2_hasOutput(const FL2_CStream *fcs) { return fcs->outThread < fcs->
  */
 FL2LIB_API size_t FL2LIB_CALL FL2_copyCStreamOutput(FL2_CStream* fcs, FL2_outBuffer *output)
 {
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
+
     for (; fcs->outThread < fcs->threadCount; ++fcs->outThread) {
         const BYTE* const outBuf = RMF_getTableAsOutputBuffer(fcs->matchTable, fcs->jobs[fcs->outThread].block.start) + fcs->outPos;
         BYTE* const dstBuf = (BYTE*)output->dst + output->pos;
@@ -1068,6 +1087,13 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressStream(FL2_CStream* fcs, FL2_outBuffer
 {
     if (!fcs->lockParams)
         return FL2_ERROR(init_missing);
+
+    /* A NULL buffer is only valid with no bytes left to read or to write:
+     * the pointer would be dereferenced. */
+    if (input->src == NULL && input->size != input->pos)
+        return FL2_ERROR(srcSize_wrong);
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
 
     size_t const prevIn = input->pos;
     size_t const prevOut = (output != NULL) ? output->pos : 0;
@@ -1159,12 +1185,12 @@ FL2LIB_API void FL2LIB_CALL FL2_cancelCStream(FL2_CStream *fcs)
 {
 #ifndef FL2_SINGLETHREAD
     if (fcs->compressThread != NULL) {
-        fcs->canceled = 1;
+        FL2_atomic_store(fcs->canceled, 1);
 
         RMF_cancelBuild(fcs->matchTable);
         FL2POOL_waitAll(fcs->compressThread, 0);
 
-        fcs->canceled = 0;
+        FL2_atomic_store(fcs->canceled, 0);
     }
 #endif
     FL2_endFrame(fcs);
@@ -1244,6 +1270,10 @@ FL2LIB_API size_t FL2LIB_CALL FL2_flushStream(FL2_CStream* fcs, FL2_outBuffer *o
     if (!fcs->lockParams)
         return FL2_ERROR(init_missing);
 
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
+
     size_t const prevOut = (output != NULL) ? output->pos : 0;
 
     if (output != NULL && !FL2_asyncRunning(fcs) && fcs->outThread < fcs->threadCount)
@@ -1266,6 +1296,10 @@ FL2LIB_API size_t FL2LIB_CALL FL2_endStream(FL2_CStream* fcs, FL2_outBuffer *out
 {
     if (!fcs->endMarked && !fcs->lockParams)
         return FL2_ERROR(init_missing);
+
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return FL2_ERROR(dstSize_tooSmall);
 
     size_t const prevOut = (output != NULL) ? output->pos : 0;
     

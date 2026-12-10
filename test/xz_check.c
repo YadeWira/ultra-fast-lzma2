@@ -27,6 +27,12 @@
 #include <string.h>
 #include "uf-lzma2.h"
 #include "uf2_errors.h"
+#ifndef UF2_SINGLETHREAD
+#include "uf2_threading.h"
+#if !defined(_WIN32)
+#include <time.h>
+#endif
+#endif
 
 #define MIN_LEN(a, b) ((a) < (b) ? (a) : (b))
 
@@ -39,6 +45,13 @@ static int failures = 0;
 static int cases = 0;
 
 #define FAIL(...) do { printf("FAIL: " __VA_ARGS__); printf("\n"); ++failures; } while (0)
+
+/* A call that must fail with a given error code. */
+#define EXPECT_ERR(what, call, err) do { \
+    size_t const r_ = (call); \
+    if (!UF2_isError(r_) || UF2_getErrorCode(r_) != (err)) \
+        FAIL("%s: gave %s, expected " #err, what, UF2_isError(r_) ? UF2_getErrorName(r_) : "no error"); \
+} while (0)
 
 static buffer readFile(const char *dir, const char *name)
 {
@@ -469,6 +482,34 @@ static void mutate(const char *name, buffer c, buffer orig, size_t stride)
     free(out);
 }
 
+#ifndef UF2_SINGLETHREAD
+/* ---------- UF2_cancelDStream() from another thread ---------- */
+
+static UF2_DStream *cancelTarget;
+
+static void delayMs(unsigned ms)
+{
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
+/* Cancels the stream that the main thread is decoding. The delay lets the main
+ * thread queue the job first, so that the canceler finds the pool busy. */
+static void *cancelFromOtherThread(void *arg)
+{
+    (void)arg;
+    delayMs(1);
+    UF2_cancelDStream(cancelTarget);
+    return NULL;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -742,6 +783,199 @@ int main(int argc, char **argv)
         unsigned long long const size = UF2_findDecompressedSize(bad, sizeof(bad));
         if (size != UF2_CONTENTSIZE_ERROR)
             FAIL("xz Backward Size 0x3FFFFFFF: UF2_findDecompressedSize() gave %llu, expected an error", size);
+    }
+    {
+        /* A multi-threaded DStream with a timeout decodes in decompressThread.
+         * Three calls that make no progress made that worker call
+         * UF2_cancelDStream(), which waits for decompressThread to fall idle
+         * from inside its own worker: the call never returned, and freeing the
+         * stream hung. The fourth call must fail with the buffer error. */
+        UF2_DStream *const ds = UF2_createDStreamMt(4);
+        static unsigned char const prop = 0x00;    /* a native property byte, no chunk yet */
+        unsigned char out[16];
+        UF2_inBuffer input = { &prop, 1, 0 };
+        UF2_outBuffer output = { out, sizeof(out), 0 };
+        size_t r = 0;
+        ++cases;
+        if (ds == NULL || UF2_isError(UF2_setDStreamTimeout(ds, 5000))) {
+            FAIL("MT DStream with timeout: setup failed");
+        }
+        else {
+            for (int i = 0; i < 4; ++i) {
+                r = UF2_decompressStream(ds, &output, &input);
+                if (UF2_isTimedOut(r)) {
+                    /* the worker is stuck: freeing the stream would hang here */
+                    FAIL("MT DStream with timeout: call %d timed out", i + 1);
+                    exit(1);
+                }
+            }
+            if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_buffer)
+                FAIL("MT DStream with timeout: fourth call gave %s, expected the buffer error", UF2_getErrorName(r));
+            UF2_freeDStream(ds);
+        }
+    }
+    {
+        /* An .xz file that lost its first four bytes starts with 5A 00, the tail
+         * of the .xz magic. Read as a native stream that is a property byte and
+         * an end marker: an empty stream, so the truncated file decoded to
+         * success with no data. Bit 6 of a property byte is never valid, and a
+         * property byte with it set is rejected. */
+        buffer const full = readFile(dir, "crc64.xz");
+        buffer const c = { full.data + 4, full.size - 4 };
+        buffer const orig = { NULL, 1 };
+        unsigned long long const size = UF2_findDecompressedSize(c.data, c.size);
+        checkDecode("truncated .xz without its magic", c, orig, EXPECT_CORRUPT, 0);
+        ++cases;
+        if (size != UF2_CONTENTSIZE_ERROR)
+            FAIL("truncated .xz: UF2_findDecompressedSize() gave %llu, expected an error", size);
+        free(full.data);
+    }
+#ifndef UF2_SINGLETHREAD
+    {
+        /* UF2_cancelDStream() from another thread, while the caller waits in
+         * UF2_decompressStream() for the decompression thread. Both wait for
+         * that pool to fall idle, and when the job finished the pool woke only
+         * one of them: the caller's timeout wait took the wakeup, and the
+         * canceler stayed blocked for a pool that was already idle, so the
+         * join below never returned. The pool now wakes every waiter. */
+        buffer const orig = makeInput(16 << 20);
+        buffer const c = compressXz(orig, 1, 0, 0, 4, 0);
+        unsigned char *const out = (unsigned char *)malloc(orig.size);
+        ++cases;
+        if (out == NULL || c.data == NULL) {
+            FAIL("cancel from another thread: setup failed");
+        }
+        else {
+            for (int i = 0; i < 4; ++i) {
+                UF2_DStream *const ds = UF2_createDStreamMt(4);
+                UF2_pthread_t th;
+                UF2_inBuffer input = { c.data, c.size, 0 };
+                UF2_outBuffer output = { out, orig.size, 0 };
+                size_t r;
+                if (ds == NULL) {
+                    FAIL("cancel from another thread: setup failed");
+                    break;
+                }
+                cancelTarget = ds;
+                if (UF2_isError(UF2_setDStreamTimeout(ds, 30000))
+                    || UF2_pthread_create(&th, NULL, cancelFromOtherThread, NULL) != 0) {
+                    FAIL("cancel from another thread: setup failed");
+                    UF2_freeDStream(ds);
+                    break;
+                }
+                r = UF2_decompressStream(ds, &output, &input);
+                if (UF2_isTimedOut(r)) {
+                    /* the worker is stuck: joining or freeing would hang here */
+                    FAIL("cancel from another thread: timed out");
+                    exit(1);
+                }
+                UF2_pthread_join(th, NULL);
+                if (UF2_isError(r) && UF2_getErrorCode(r) != UF2_error_canceled)
+                    FAIL("cancel from another thread: %s", UF2_getErrorName(r));
+                else if (r == 0 && (output.pos != orig.size || memcmp(out, orig.data, orig.size) != 0))
+                    FAIL("cancel from another thread: finished with wrong output");
+                UF2_freeDStream(ds);
+            }
+        }
+        free(out);
+        free(c.data);
+        free(orig.data);
+    }
+#endif
+    {
+        /* A NULL buffer with a non-zero size is a caller error, and every entry
+         * point used to dereference the pointer. Each must return an error
+         * instead; a NULL buffer with a zero size is still valid. */
+        static unsigned char const src[] = "0123456789";
+        unsigned char good[64];
+        unsigned char out[64];
+        size_t const goodSize = UF2_compress(good, sizeof(good), src, sizeof(src) - 1, 1);
+        UF2_inBuffer in10 = { src, sizeof(src) - 1, 0 };
+        UF2_inBuffer inGood = { good, goodSize, 0 };
+        UF2_inBuffer nullIn = { NULL, 1, 0 };
+        UF2_outBuffer nullOut = { NULL, 8, 0 };
+        UF2_outBuffer ob = { out, sizeof(out), 0 };
+        UF2_CCtx *cctx;
+        UF2_DCtx *dctx;
+        UF2_CStream *fcs;
+        UF2_DStream *fds;
+        ++cases;
+        if (UF2_isError(goodSize))
+            FAIL("NULL buffers: setup failed");
+        else {
+            /* a NULL source */
+            if (UF2_findDecompressedSize(NULL, 1) != UF2_CONTENTSIZE_ERROR)
+                FAIL("UF2_findDecompressedSize(NULL, 1): expected an error");
+            EXPECT_ERR("UF2_decompress(dst, cap, NULL, 1)", UF2_decompress(out, sizeof(out), NULL, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressMt(dst, cap, NULL, 1, 2)", UF2_decompressMt(out, sizeof(out), NULL, 1, 2), UF2_error_srcSize_wrong);
+            dctx = UF2_createDCtx();
+            EXPECT_ERR("UF2_decompressDCtx(dctx, dst, cap, NULL, 1)", UF2_decompressDCtx(dctx, out, sizeof(out), NULL, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressDCtx(dctx, NULL, cap, valid)", UF2_decompressDCtx(dctx, NULL, sizeof(out), good, goodSize), UF2_error_dstSize_tooSmall);
+            UF2_freeDCtx(dctx);
+            EXPECT_ERR("UF2_compress(dst, cap, NULL, 1, 1)", UF2_compress(out, sizeof(out), NULL, 1, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_compressMt(dst, cap, NULL, 1, 1, 2)", UF2_compressMt(out, sizeof(out), NULL, 1, 1, 2), UF2_error_srcSize_wrong);
+            cctx = UF2_createCCtx();
+            EXPECT_ERR("UF2_compressCCtx(cctx, dst, cap, NULL, 1, 1)", UF2_compressCCtx(cctx, out, sizeof(out), NULL, 1, 1), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_compressCCtx(cctx, NULL, cap, src, 10, 1)", UF2_compressCCtx(cctx, NULL, sizeof(out), src, sizeof(src) - 1, 1), UF2_error_dstSize_tooSmall);
+            UF2_freeCCtx(cctx);
+            /* a NULL destination */
+            EXPECT_ERR("UF2_decompress(NULL, cap, valid)", UF2_decompress(NULL, sizeof(out), good, goodSize), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_decompressMt(NULL, cap, valid, 2)", UF2_decompressMt(NULL, sizeof(out), good, goodSize, 2), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_compress(NULL, cap, src, 10, 1)", UF2_compress(NULL, sizeof(out), src, sizeof(src) - 1, 1), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_compressMt(NULL, cap, src, 10, 1, 2)", UF2_compressMt(NULL, sizeof(out), src, sizeof(src) - 1, 1, 2), UF2_error_dstSize_tooSmall);
+            /* the streaming functions */
+            fcs = UF2_createCStream();
+            UF2_initCStream(fcs, 1);
+            EXPECT_ERR("UF2_compressStream(in = {NULL, 1})", UF2_compressStream(fcs, &ob, &nullIn), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_compressStream(out = {NULL, 8})", UF2_compressStream(fcs, &nullOut, &in10), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_flushStream(out = {NULL, 8})", UF2_flushStream(fcs, &nullOut), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_endStream(out = {NULL, 8})", UF2_endStream(fcs, &nullOut), UF2_error_dstSize_tooSmall);
+            EXPECT_ERR("UF2_copyCStreamOutput(out = {NULL, 8})", UF2_copyCStreamOutput(fcs, &nullOut), UF2_error_dstSize_tooSmall);
+            UF2_freeCStream(fcs);
+            fds = UF2_createDStream();
+            UF2_initDStream(fds);
+            EXPECT_ERR("UF2_decompressStream(in = {NULL, 1})", UF2_decompressStream(fds, &ob, &nullIn), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressStream(out = {NULL, 8})", UF2_decompressStream(fds, &nullOut, &inGood), UF2_error_dstSize_tooSmall);
+            UF2_freeDStream(fds);
+            /* with a timeout the job would run in decompressThread */
+            fds = UF2_createDStreamMt(4);
+            UF2_initDStream(fds);
+            UF2_setDStreamTimeout(fds, 5000);
+            EXPECT_ERR("UF2_decompressStream with timeout (in = {NULL, 1})", UF2_decompressStream(fds, &ob, &nullIn), UF2_error_srcSize_wrong);
+            EXPECT_ERR("UF2_decompressStream with timeout (out = {NULL, 8})", UF2_decompressStream(fds, &nullOut, &inGood), UF2_error_dstSize_tooSmall);
+            UF2_freeDStream(fds);
+        }
+    }
+    {
+        /* A failed UF2_compressCCtx() left the context with its parameters
+         * locked: later UF2_CCtx_setParameter() calls failed with stage_wrong,
+         * and the next UF2_compressCCtx() ignored the level asked for. */
+        buffer const orig = makeInput(8192);
+        size_t const bound = UF2_compressBound(orig.size);
+        unsigned char *const out = (unsigned char *)malloc(bound);
+        unsigned char *const ref = (unsigned char *)malloc(bound);
+        UF2_CCtx *const cctx = UF2_createCCtx();
+        size_t const refSize = (ref != NULL) ? UF2_compress(ref, bound, orig.data, orig.size, 6) : 0;
+        ++cases;
+        if (cctx == NULL || out == NULL || ref == NULL || UF2_isError(refSize)) {
+            FAIL("failed compression: setup failed");
+        }
+        else {
+            size_t const bad = UF2_compressCCtx(cctx, out, 8, orig.data, orig.size, 1);
+            size_t r;
+            if (!UF2_isError(bad) || UF2_getErrorCode(bad) != UF2_error_dstSize_tooSmall)
+                FAIL("failed compression: a capacity of 8 bytes gave %s, expected dstSize_tooSmall",
+                    UF2_isError(bad) ? UF2_getErrorName(bad) : "no error");
+            if (UF2_isError(UF2_CCtx_setParameter(cctx, UF2_p_compressionLevel, 6)))
+                FAIL("failed compression: the parameters are still locked");
+            r = UF2_compressCCtx(cctx, out, bound, orig.data, orig.size, 6);
+            if (r != refSize || memcmp(out, ref, refSize) != 0)
+                FAIL("failed compression: level 6 after the failure gave %zu bytes, expected %zu", r, refSize);
+        }
+        UF2_freeCCtx(cctx);
+        free(ref);
+        free(out);
+        free(orig.data);
     }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 

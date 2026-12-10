@@ -70,6 +70,14 @@ UF2LIB_API const char* UF2LIB_CALL UF2_versionString(void);
 #define UF2_MAXTHREADS 200
 
 
+/*------   Buffers   ------*/
+/* A NULL `src` or `dst` is only valid when its size is zero: an empty input, or
+ * no room in the output. With a non-zero size, every function that takes a
+ * buffer returns an error code (UF2_CONTENTSIZE_ERROR for
+ * UF2_findDecompressedSize()) instead of dereferencing the pointer. For the
+ * streaming functions the size is what is left to read or to write: `size - pos`. */
+
+
 /***************************************
 *  Simple API
 ***************************************/
@@ -353,7 +361,9 @@ UF2LIB_API size_t UF2LIB_CALL UF2_waitCStream(UF2_CStream * fcs);
 
 /*! UF2_cancelCStream() :
  *  Cancels any compression operation underway. Useful only when dual buffering and/or timeouts
- *  are enabled. The stream will be returned to an uninitialized state. */
+ *  are enabled. The stream will be returned to an uninitialized state.
+ *  Call it from the thread that owns the stream, after the current call has returned: it must not
+ *  run while another thread is inside a function of the same stream. */
 UF2LIB_API void UF2LIB_CALL UF2_cancelCStream(UF2_CStream *fcs);
 
 /*! UF2_remainingOutputSize() :
@@ -429,7 +439,10 @@ UF2LIB_API size_t UF2LIB_CALL UF2_waitDStream(UF2_DStream * fds);
 
 /*! UF2_cancelDStream() :
  *  Frees memory allocated for MT decoding. If a timeout is set and the caller is waiting
- *  for completion of MT decoding, decompression in progress will be canceled. */
+ *  for completion of MT decoding, decompression in progress will be canceled.
+ *  It may be called from another thread only while a timeout is set and the caller is inside
+ *  UF2_decompressStream() or UF2_waitDStream(), and the caller must not use or free the stream
+ *  again until this call has returned. */
 UF2LIB_API void UF2LIB_CALL UF2_cancelDStream(UF2_DStream *fds);
 
 /*! UF2_getDStreamProgress() :

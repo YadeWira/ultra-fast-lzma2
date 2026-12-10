@@ -1943,7 +1943,7 @@ size_t LZMA2_encode(LZMA2_ECtx *const enc,
     int stream_prop,
     UF2_atomic *const progress_in,
     UF2_atomic *const progress_out,
-    int *const canceled)
+    UF2_atomic *const canceled)
 {
     size_t const start = block.start;
 
@@ -2094,7 +2094,7 @@ size_t LZMA2_encode(LZMA2_ECtx *const enc,
 
         pos = next_index;
 
-        if (*canceled)
+        if (UF2_atomic_load(*canceled))
             return UF2_ERROR(canceled);
     }
     return out_dest - RMF_getTableAsOutputBuffer(tbl, start);

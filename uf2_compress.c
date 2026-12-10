@@ -266,12 +266,12 @@ static inline size_t UF2_enc_threadCount(UF2_CCtx *cctx)
 static inline void UF2_cancelCStream_async(UF2_CStream *fcs)
 {
     if (fcs->compressThread != NULL) {
-        fcs->canceled = 1;
+        UF2_atomic_store(fcs->canceled, 1);
 
         RMF_cancelBuild(fcs->matchTable);
         UF2POOL_waitAll(fcs->compressThread, 0);
 
-        fcs->canceled = 0;
+        UF2_atomic_store(fcs->canceled, 0);
     }
 }
 
@@ -450,7 +450,7 @@ static void UF2_initProgress(UF2_CCtx *const cctx)
     cctx->progressIn = 0;
     cctx->streamCsize += cctx->progressOut;
     cctx->progressOut = 0;
-    cctx->canceled = 0;
+    UF2_atomic_store(cctx->canceled, 0);
 }
 
 /* UF2_compressCurBlock_blocking() :
@@ -481,7 +481,7 @@ static size_t UF2_compressCurBlock_blocking(UF2_CCtx *const cctx, int const stre
     /* initialize to length 2 */
     RMF_initTable(cctx->matchTable, cctx->curBlock.data, cctx->curBlock.end);
 
-    if (cctx->canceled) {
+    if (UF2_atomic_load(cctx->canceled)) {
         RMF_resetIncompleteBuild(cctx->matchTable);
         return UF2_ERROR(canceled);
     }
@@ -731,8 +731,10 @@ static size_t UF2_compressCCtxNative(UF2_CCtx *cctx,
 
     size_t const cSize = UF2_compressBuffer(cctx, src, srcSize, dst, dstCapacity);
 
-    if (UF2_isError(cSize))
+    if (UF2_isError(cSize)) {
+        UF2_endFrame(cctx);
         return cSize;
+    }
 
     BYTE* dstBuf = dst;
     BYTE* const end = dstBuf + dstCapacity;
@@ -744,20 +746,26 @@ static size_t UF2_compressCCtxNative(UF2_CCtx *cctx,
      * the default xxhash flag, which no LZMA2 decoder accepts, and one byte more
      * than the capacity the check above allows. */
     if (cSize == 0 && !cctx->params.omitProp) {
-        if (dstBuf >= end)
+        if (dstBuf >= end) {
+            UF2_endFrame(cctx);
             return UF2_ERROR(dstSize_tooSmall);
+        }
         *dstBuf++ = UF2_getProp(cctx, 0);
     }
-    if (dstBuf >= end)
+    if (dstBuf >= end) {
+        UF2_endFrame(cctx);
         return UF2_ERROR(dstSize_tooSmall);
+    }
     *dstBuf++ = LZMA2_END_MARKER;
 
 #ifndef NO_XXHASH
     if (cctx->params.doXXH && !cctx->params.omitProp) {
         XXH32_canonical_t canonical;
         DEBUGLOG(5, "Writing hash");
-        if(end - dstBuf < XXHASH_SIZEOF)
+        if(end - dstBuf < XXHASH_SIZEOF) {
+            UF2_endFrame(cctx);
             return UF2_ERROR(dstSize_tooSmall);
+        }
         XXH32_canonicalFromHash(&canonical, XXH32(src, srcSize, 0));
         memcpy(dstBuf, &canonical, XXHASH_SIZEOF);
         dstBuf += XXHASH_SIZEOF;
@@ -940,6 +948,13 @@ UF2LIB_API size_t UF2LIB_CALL UF2_compressCCtx(UF2_CCtx *cctx,
     const void* src, size_t srcSize,
     int compressionLevel)
 {
+    /* A NULL buffer is only valid with no bytes to read or to write:
+     * the pointer would be dereferenced. */
+    if (src == NULL && srcSize != 0)
+        return UF2_ERROR(srcSize_wrong);
+    if (dst == NULL && dstCapacity != 0)
+        return UF2_ERROR(dstSize_tooSmall);
+
     /* An over-range level clamps to the maximum (see UF2_compressCCtxNative). */
     if (compressionLevel > UF2_maxCLevel())
         compressionLevel = UF2_maxCLevel();
@@ -1608,6 +1623,10 @@ static size_t UF2_compressStream_internal(UF2_CStream* const fcs, int const endi
  */
 UF2LIB_API size_t UF2LIB_CALL UF2_copyCStreamOutput(UF2_CStream* fcs, UF2_outBuffer *output)
 {
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return UF2_ERROR(dstSize_tooSmall);
+
     if (fcs->xz.hold) {
         /* held slices go into the open block, never straight to the output; an
          * absorb that cannot finish now, timed out, is simply retried later */
@@ -1699,6 +1718,13 @@ UF2LIB_API size_t UF2LIB_CALL UF2_compressStream(UF2_CStream* fcs, UF2_outBuffer
 {
     if (!fcs->lockParams)
         return UF2_ERROR(init_missing);
+
+    /* A NULL buffer is only valid with no bytes left to read or to write:
+     * the pointer would be dereferenced. */
+    if (input->src == NULL && input->size != input->pos)
+        return UF2_ERROR(srcSize_wrong);
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return UF2_ERROR(dstSize_tooSmall);
 
     size_t const prevIn = input->pos;
     size_t const prevOut = (output != NULL) ? output->pos : 0;
@@ -1887,6 +1913,10 @@ UF2LIB_API size_t UF2LIB_CALL UF2_flushStream(UF2_CStream* fcs, UF2_outBuffer *o
     if (!fcs->lockParams)
         return UF2_ERROR(init_missing);
 
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return UF2_ERROR(dstSize_tooSmall);
+
     size_t const prevOut = (output != NULL) ? output->pos : 0;
 
     if (output != NULL && UF2_hasOutput(fcs))
@@ -1909,6 +1939,10 @@ UF2LIB_API size_t UF2LIB_CALL UF2_endStream(UF2_CStream* fcs, UF2_outBuffer *out
 {
     if (!fcs->endMarked && !fcs->lockParams)
         return UF2_ERROR(init_missing);
+
+    /* A NULL destination is only valid with no room in it */
+    if (output != NULL && output->dst == NULL && output->size != output->pos)
+        return UF2_ERROR(dstSize_tooSmall);
 
     size_t const prevOut = (output != NULL) ? output->pos : 0;
     

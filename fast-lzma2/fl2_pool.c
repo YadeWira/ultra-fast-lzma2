@@ -80,8 +80,11 @@ static void* FL2POOL_thread(void* opaque)
 
         FL2_pthread_mutex_lock(&ctx->queueMutex);
         --ctx->numThreadsBusy;
-        /* Signal the master thread waiting for jobs to complete */
-        FL2_pthread_cond_signal(&ctx->busyCond);
+        /* Wake every thread waiting for jobs to complete, not just one. A timeout
+         * (FL2_waitDStream) and a cancel from another thread (FL2_cancelDStream)
+         * can wait on the same pool at once: with a signal, whichever one was not
+         * woken kept waiting for a busy count that is already zero. */
+        FL2_pthread_cond_broadcast(&ctx->busyCond);
     }  /* for (;;) */
     /* Unreachable */
 }
