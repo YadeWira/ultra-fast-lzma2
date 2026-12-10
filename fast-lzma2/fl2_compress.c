@@ -260,7 +260,7 @@ static void FL2_initProgress(FL2_CCtx* const cctx)
     cctx->progressIn = 0;
     cctx->streamCsize += cctx->progressOut;
     cctx->progressOut = 0;
-    cctx->canceled = 0;
+    FL2_atomic_store(cctx->canceled, 0);
 }
 
 /* FL2_compressCurBlock_blocking() :
@@ -298,7 +298,7 @@ static size_t FL2_compressCurBlock_blocking(FL2_CCtx* const cctx, int const stre
     /* initialize to length 2 */
     RMF_initTable(cctx->matchTable, cctx->curBlock.data, cctx->curBlock.end);
 
-    if (cctx->canceled) {
+    if (FL2_atomic_load(cctx->canceled)) {
         RMF_resetIncompleteBuild(cctx->matchTable);
         return FL2_ERROR(canceled);
     }
@@ -1159,12 +1159,12 @@ FL2LIB_API void FL2LIB_CALL FL2_cancelCStream(FL2_CStream *fcs)
 {
 #ifndef FL2_SINGLETHREAD
     if (fcs->compressThread != NULL) {
-        fcs->canceled = 1;
+        FL2_atomic_store(fcs->canceled, 1);
 
         RMF_cancelBuild(fcs->matchTable);
         FL2POOL_waitAll(fcs->compressThread, 0);
 
-        fcs->canceled = 0;
+        FL2_atomic_store(fcs->canceled, 0);
     }
 #endif
     FL2_endFrame(fcs);

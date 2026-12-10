@@ -266,12 +266,12 @@ static inline size_t UF2_enc_threadCount(UF2_CCtx *cctx)
 static inline void UF2_cancelCStream_async(UF2_CStream *fcs)
 {
     if (fcs->compressThread != NULL) {
-        fcs->canceled = 1;
+        UF2_atomic_store(fcs->canceled, 1);
 
         RMF_cancelBuild(fcs->matchTable);
         UF2POOL_waitAll(fcs->compressThread, 0);
 
-        fcs->canceled = 0;
+        UF2_atomic_store(fcs->canceled, 0);
     }
 }
 
@@ -450,7 +450,7 @@ static void UF2_initProgress(UF2_CCtx *const cctx)
     cctx->progressIn = 0;
     cctx->streamCsize += cctx->progressOut;
     cctx->progressOut = 0;
-    cctx->canceled = 0;
+    UF2_atomic_store(cctx->canceled, 0);
 }
 
 /* UF2_compressCurBlock_blocking() :
@@ -481,7 +481,7 @@ static size_t UF2_compressCurBlock_blocking(UF2_CCtx *const cctx, int const stre
     /* initialize to length 2 */
     RMF_initTable(cctx->matchTable, cctx->curBlock.data, cctx->curBlock.end);
 
-    if (cctx->canceled) {
+    if (UF2_atomic_load(cctx->canceled)) {
         RMF_resetIncompleteBuild(cctx->matchTable);
         return UF2_ERROR(canceled);
     }

@@ -77,7 +77,7 @@ struct FL2_CCtx_s {
     U32 encWeight;
     FL2_atomic progressIn;
     FL2_atomic progressOut;
-    int canceled;
+    FL2_atomic canceled;
     BYTE wroteProp;
     BYTE endMarked;
     BYTE loopCount;

@@ -79,8 +79,11 @@ static void* UF2POOL_thread(void* opaque)
 
         UF2_pthread_mutex_lock(&ctx->queueMutex);
         --ctx->numThreadsBusy;
-        /* Signal the master thread waiting for jobs to complete */
-        UF2_pthread_cond_signal(&ctx->busyCond);
+        /* Wake every thread waiting for jobs to complete, not just one. A timeout
+         * (UF2_waitDStream) and a cancel from another thread (UF2_cancelDStream)
+         * can wait on the same pool at once: with a signal, whichever one was not
+         * woken kept waiting for a busy count that is already zero. */
+        UF2_pthread_cond_broadcast(&ctx->busyCond);
     }  /* for (;;) */
     /* Unreachable */
 }

@@ -440,7 +440,7 @@ typedef struct
     size_t memLimit;
     BYTE isFinal;
     BYTE failState;
-    BYTE canceled;
+    FL2_atomic canceled;
     BYTE prop;
 #ifndef NO_XXHASH
     XXH32_canonical_t hash;
@@ -600,7 +600,7 @@ static void FL2_lzma2DecMt_init(FL2_decMt *const decmt)
         decmt->cur = NULL;
         decmt->failState = 0;
         decmt->isFinal = 0;
-        decmt->canceled = 0;
+        FL2_atomic_store(decmt->canceled, 0);
         decmt->memTotal = 0;
         FL2_freeOutputBuffers(decmt);
         LZMA2_freeExtraInbufNodes(decmt);
@@ -737,7 +737,7 @@ static size_t FL2_decompressBlockMt(FL2_DStream* const fds, size_t const thread)
     /* Flag to indicate this block ends with the terminator */
     BYTE const last = decmt->isFinal && (thread == decmt->numThreads - 1);
 
-    while (!decmt->canceled) {
+    while (!FL2_atomic_load(decmt->canceled)) {
         size_t srcSize = cur->length - inPos;
         size_t const dicPos = dec->dic_pos;
 
@@ -764,7 +764,7 @@ static size_t FL2_decompressBlockMt(FL2_DStream* const fds, size_t const thread)
         }
     }
 
-    if (decmt->canceled)
+    if (FL2_atomic_load(decmt->canceled))
         return FL2_ERROR(canceled);
 
     return FL2_error_no_error;
@@ -1148,11 +1148,11 @@ FL2LIB_API void FL2LIB_CALL FL2_cancelDStream(FL2_DStream *fds)
        A single-threaded stream may still have a decompressThread here (a timeout
        creates one), and it must not dereference a NULL decmt. */
     if (fds->decompressThread != NULL && fds->decmt != NULL) {
-        fds->decmt->canceled = 1;
+        FL2_atomic_store(fds->decmt->canceled, 1);
 
         FL2POOL_waitAll(fds->decompressThread, 0);
 
-        fds->decmt->canceled = 0;
+        FL2_atomic_store(fds->decmt->canceled, 0);
     }
     FL2_lzma2DecMt_cleanup(fds->decmt);
 #endif

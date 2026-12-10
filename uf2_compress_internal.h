@@ -107,7 +107,7 @@ struct UF2_CCtx_s {
     U32 encWeight;
     UF2_atomic progressIn;
     UF2_atomic progressOut;
-    int canceled;
+    UF2_atomic canceled;
     BYTE wroteProp;
     BYTE endMarked;
     BYTE loopCount;
