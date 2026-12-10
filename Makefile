@@ -25,6 +25,14 @@ arm64:=0
 # runs the test programs through a wrapper, for example RUN=qemu-aarch64 after a cross build
 RUN:=
 
+# Cross-compiling to Windows with mingw on Linux: $(OS) is not Windows_NT there, and the
+# build would take the Unix branch: no DLL export macro, no .exe, and the assembler decoder
+# built for the System V calling convention. A mingw compiler is a Windows build either way.
+ifneq (,$(findstring mingw,$(CC)))
+	OS:=Windows_NT
+	PROCESSOR_ARCHITECTURE:=$(if $(findstring x86_64,$(CC)),AMD64,x86)
+endif
+
 ifeq ($(OS),Windows_NT)
 	override CFLAGS+=-DUF2_DLL_EXPORT=1
 	LINKER_NAME=libuf-lzma2.dll
@@ -94,7 +102,7 @@ $(CLI): tools/uflzma2.c libuf-lzma2
 
 .PHONY: check-cli
 check-cli: $(CLI)
-	sh test/cli_check.sh ./$(CLI)
+	RUN="$(RUN)" sh test/cli_check.sh ./$(CLI)
 	
 -include $(DEP)
 

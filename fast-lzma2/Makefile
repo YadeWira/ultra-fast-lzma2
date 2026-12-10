@@ -7,6 +7,9 @@ CC:=gcc
 AR:=ar -rcs
 RM:=rm -rf
 
+# runs the test program through a wrapper, for example RUN=qemu-aarch64 after a cross build
+RUN:=
+
 ASFLAGS :=
 
 SONAME:=libfast-lzma2.so.1
@@ -116,7 +119,7 @@ endif
 .PHONY: test
 test:libfast-lzma2
 	$(MAKE) -C ./test file_test
-	test/file_test radix_engine.h
+	$(RUN) test/file_test radix_engine.h
 	@echo "File compression/decompression test completed."
 
 .PHONY: clean
