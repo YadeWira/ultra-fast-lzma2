@@ -356,7 +356,8 @@ static UF2_CCtx *UF2_createCCtx_internal(unsigned nbThreads, int const dualBuffe
     DICT_construct(&cctx->buf, dualBuffer);
 
     if(UF2_createCCtx_threads(cctx, dualBuffer)) {
-        UF2_free(cctx);
+        /* the first pool may exist already: free the context the whole way */
+        UF2_freeCCtx(cctx);
         return NULL;
     }
 
