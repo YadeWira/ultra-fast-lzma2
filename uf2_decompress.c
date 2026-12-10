@@ -51,9 +51,12 @@ static unsigned long long UF2_xzFindDecompressedSize(const BYTE *in, size_t size
         const BYTE *const f = in + end - XZ_STREAM_FOOTER_SIZE;
         if (f[10] != 'Y' || f[11] != 'Z' || MEM_readLE32(f) != XZ_crc32(0, f + 4, 6))
             return UF2_CONTENTSIZE_ERROR;
-        size_t const indexSize = ((size_t)MEM_readLE32(f + 4) + 1) * 4;
-        if (indexSize > (size_t)(f - in) - XZ_STREAM_HEADER_SIZE)
+        /* in 64 bits: on 32-bit size_t the (value + 1) * 4 overflows to 0 for a
+         * crafted Backward Size, which the 32-bit check accepted as an empty Index */
+        U64 const indexSize64 = ((U64)MEM_readLE32(f + 4) + 1) * 4;
+        if (indexSize64 > (U64)(f - in) - XZ_STREAM_HEADER_SIZE)
             return UF2_CONTENTSIZE_ERROR;
+        size_t const indexSize = (size_t)indexSize64;
         const BYTE *const idx = f - indexSize;
         if (idx[0] != 0 || MEM_readLE32(idx + indexSize - 4) != XZ_crc32(0, idx, indexSize - 4))
             return UF2_CONTENTSIZE_ERROR;

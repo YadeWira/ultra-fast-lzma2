@@ -726,6 +726,23 @@ int main(int argc, char **argv)
         buffer const orig = { NULL, (size_t)1 << 21 };
         checkDecode("native chunk short packed size", c, orig, EXPECT_CORRUPT, 0);
     }
+    {
+        /* An .xz Stream Footer whose Backward Size is 0x3FFFFFFF. The Index size
+         * is (size + 1) * 4 = 0x100000000, which is 0 in a 32-bit size_t: the
+         * Index was taken as empty and its CRC was computed over the whole
+         * address space, crashing 32-bit builds. The size must be checked in
+         * 64 bits. The footer CRC is chosen so that its first byte is 0. */
+        static unsigned char bad[] = {
+            0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x79, 0x00, 0xFA, 0xC2, 0x1F, 0x94,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0xAB, 0xAD, 0x90, 0xFF, 0xFF, 0xFF, 0x3F,
+            0x79, 0x00, 0x59, 0x5A,
+        };
+        ++cases;
+        unsigned long long const size = UF2_findDecompressedSize(bad, sizeof(bad));
+        if (size != UF2_CONTENTSIZE_ERROR)
+            FAIL("xz Backward Size 0x3FFFFFFF: UF2_findDecompressedSize() gave %llu, expected an error", size);
+    }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 
     /* ---- mutation ---- */
