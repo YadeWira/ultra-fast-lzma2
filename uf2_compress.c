@@ -731,8 +731,10 @@ static size_t UF2_compressCCtxNative(UF2_CCtx *cctx,
 
     size_t const cSize = UF2_compressBuffer(cctx, src, srcSize, dst, dstCapacity);
 
-    if (UF2_isError(cSize))
+    if (UF2_isError(cSize)) {
+        UF2_endFrame(cctx);
         return cSize;
+    }
 
     BYTE* dstBuf = dst;
     BYTE* const end = dstBuf + dstCapacity;
@@ -744,20 +746,26 @@ static size_t UF2_compressCCtxNative(UF2_CCtx *cctx,
      * the default xxhash flag, which no LZMA2 decoder accepts, and one byte more
      * than the capacity the check above allows. */
     if (cSize == 0 && !cctx->params.omitProp) {
-        if (dstBuf >= end)
+        if (dstBuf >= end) {
+            UF2_endFrame(cctx);
             return UF2_ERROR(dstSize_tooSmall);
+        }
         *dstBuf++ = UF2_getProp(cctx, 0);
     }
-    if (dstBuf >= end)
+    if (dstBuf >= end) {
+        UF2_endFrame(cctx);
         return UF2_ERROR(dstSize_tooSmall);
+    }
     *dstBuf++ = LZMA2_END_MARKER;
 
 #ifndef NO_XXHASH
     if (cctx->params.doXXH && !cctx->params.omitProp) {
         XXH32_canonical_t canonical;
         DEBUGLOG(5, "Writing hash");
-        if(end - dstBuf < XXHASH_SIZEOF)
+        if(end - dstBuf < XXHASH_SIZEOF) {
+            UF2_endFrame(cctx);
             return UF2_ERROR(dstSize_tooSmall);
+        }
         XXH32_canonicalFromHash(&canonical, XXH32(src, srcSize, 0));
         memcpy(dstBuf, &canonical, XXHASH_SIZEOF);
         dstBuf += XXHASH_SIZEOF;

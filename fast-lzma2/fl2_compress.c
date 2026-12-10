@@ -586,8 +586,10 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressCCtx(FL2_CCtx* cctx,
 
     size_t const cSize = FL2_compressBuffer(cctx, src, srcSize, dst, dstCapacity);
 
-    if (FL2_isError(cSize))
+    if (FL2_isError(cSize)) {
+        FL2_endFrame(cctx);
         return cSize;
+    }
 
     BYTE* dstBuf = dst;
     BYTE* const end = dstBuf + dstCapacity;
@@ -598,20 +600,26 @@ FL2LIB_API size_t FL2LIB_CALL FL2_compressCCtx(FL2_CCtx* cctx,
      * none at all: it used to get one anyway, so an empty raw stream was malformed
      * and one byte longer than the capacity the check above allows. */
     if (cSize == 0 && !cctx->params.omitProp) {
-        if (dstBuf >= end)
+        if (dstBuf >= end) {
+            FL2_endFrame(cctx);
             return FL2_ERROR(dstSize_tooSmall);
+        }
         *dstBuf++ = FL2_getProp(cctx, 0);
     }
-    if (dstBuf >= end)
+    if (dstBuf >= end) {
+        FL2_endFrame(cctx);
         return FL2_ERROR(dstSize_tooSmall);
+    }
     *dstBuf++ = LZMA2_END_MARKER;
 
 #ifndef NO_XXHASH
     if (cctx->params.doXXH && !cctx->params.omitProp) {
         XXH32_canonical_t canonical;
         DEBUGLOG(5, "Writing hash");
-        if(end - dstBuf < XXHASH_SIZEOF)
+        if(end - dstBuf < XXHASH_SIZEOF) {
+            FL2_endFrame(cctx);
             return FL2_ERROR(dstSize_tooSmall);
+        }
         XXH32_canonicalFromHash(&canonical, XXH32(src, srcSize, 0));
         memcpy(dstBuf, &canonical, XXHASH_SIZEOF);
         dstBuf += XXHASH_SIZEOF;

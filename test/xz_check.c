@@ -946,6 +946,37 @@ int main(int argc, char **argv)
             UF2_freeDStream(fds);
         }
     }
+    {
+        /* A failed UF2_compressCCtx() left the context with its parameters
+         * locked: later UF2_CCtx_setParameter() calls failed with stage_wrong,
+         * and the next UF2_compressCCtx() ignored the level asked for. */
+        buffer const orig = makeInput(8192);
+        size_t const bound = UF2_compressBound(orig.size);
+        unsigned char *const out = (unsigned char *)malloc(bound);
+        unsigned char *const ref = (unsigned char *)malloc(bound);
+        UF2_CCtx *const cctx = UF2_createCCtx();
+        size_t const refSize = (ref != NULL) ? UF2_compress(ref, bound, orig.data, orig.size, 6) : 0;
+        ++cases;
+        if (cctx == NULL || out == NULL || ref == NULL || UF2_isError(refSize)) {
+            FAIL("failed compression: setup failed");
+        }
+        else {
+            size_t const bad = UF2_compressCCtx(cctx, out, 8, orig.data, orig.size, 1);
+            size_t r;
+            if (!UF2_isError(bad) || UF2_getErrorCode(bad) != UF2_error_dstSize_tooSmall)
+                FAIL("failed compression: a capacity of 8 bytes gave %s, expected dstSize_tooSmall",
+                    UF2_isError(bad) ? UF2_getErrorName(bad) : "no error");
+            if (UF2_isError(UF2_CCtx_setParameter(cctx, UF2_p_compressionLevel, 6)))
+                FAIL("failed compression: the parameters are still locked");
+            r = UF2_compressCCtx(cctx, out, bound, orig.data, orig.size, 6);
+            if (r != refSize || memcmp(out, ref, refSize) != 0)
+                FAIL("failed compression: level 6 after the failure gave %zu bytes, expected %zu", r, refSize);
+        }
+        UF2_freeCCtx(cctx);
+        free(ref);
+        free(out);
+        free(orig.data);
+    }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 
     /* ---- mutation ---- */
