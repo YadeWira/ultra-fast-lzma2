@@ -1156,6 +1156,7 @@ struct UF2_DStream_s
     size_t asyncRes;
     U64 streamTotal;
     size_t overlapSize;
+    size_t memoryLimit;      /* UF2_setDStreamMemoryLimit(): largest dictionary allowed, 0 for no limit */
     UF2_atomic progress;
     unsigned timeout;
 #ifndef NO_XXHASH
@@ -1171,6 +1172,22 @@ struct UF2_DStream_s
     BYTE wait;
     BYTE overlap[LZMA_OVERLAP_SIZE];
 };
+
+/* The stream header states the dictionary size, and the decoder reserves it before decoding
+ * any data, so a few bytes of input can ask for gigabytes. A limit set with
+ * UF2_setDStreamMemoryLimit() is checked first: nothing is allocated for a stream that
+ * declares more than the caller allows. */
+static int UF2_dictOverLimit(UF2_DStream const* const fds, BYTE const prop)
+{
+    if (fds->memoryLimit == 0)
+        return 0;
+    /* The largest dictionary, 4 GiB - 1, is (size_t)-1, which is also the value of an error
+     * code: UF2_isError() cannot tell it from one. */
+    if (prop == 40)
+        return fds->memoryLimit != (size_t)-1;
+    size_t const dictSize = LZMA2_getDictSizeFromProp(prop);
+    return !UF2_isError(dictSize) && dictSize > fds->memoryLimit;
+}
 
 static size_t UF2_decompressInput(UF2_DStream* fds, UF2_outBuffer* output, UF2_inBuffer* input)
 {
@@ -1331,6 +1348,8 @@ static size_t UF2_decompressXzInput(UF2_DStream* const fds, UF2_outBuffer* const
             if (!UF2_xzCollect(fds, input))
                 return 0;
             CHECK_F(XZ_parseBlockHeader(xz->buf, xz->need, &xz->h));
+            if (UF2_dictOverLimit(fds, xz->h.prop))
+                return UF2_ERROR(memLimit);
             CHECK_F(LZMA2_initDecoder(&fds->dec, xz->h.prop, NULL, 0));
             xz->blockCheck = 0;
             xz->uSize = 0;
@@ -2117,6 +2136,7 @@ UF2LIB_API UF2_DStream *UF2LIB_CALL UF2_createDStreamMt(unsigned nbThreads)
 
         UF2_resetDStream(fds);
         fds->timeout = 0;
+        fds->memoryLimit = 0;
 
         UF2_createDStream_threads(fds, nbThreads);
 
@@ -2165,6 +2185,11 @@ UF2LIB_API unsigned long long UF2LIB_CALL UF2_getDStreamProgress(const UF2_DStre
     return fds->streamTotal + fds->progress;
 }
 
+UF2LIB_API void UF2LIB_CALL UF2_setDStreamMemoryLimit(UF2_DStream * fds, size_t limit)
+{
+    fds->memoryLimit = limit;
+}
+
 static size_t UF2_initDStream_prop(UF2_DStream* const fds, BYTE prop)
 {
     BYTE const doHash = prop >> UF2_PROP_HASH_BIT;
@@ -2178,6 +2203,8 @@ static size_t UF2_initDStream_prop(UF2_DStream* const fds, BYTE prop)
     fds->doHash = 0;
     if (prop > 40)
         return UF2_ERROR(corruption_detected);
+    if (UF2_dictOverLimit(fds, prop))
+        return UF2_ERROR(memLimit);
 
     /* If MT decoding is enabled and the dict is not too large, decoder init will occur elsewhere */
 #ifndef UF2_SINGLETHREAD

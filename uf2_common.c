@@ -196,6 +196,7 @@ UF2LIB_API const char* UF2LIB_CALL UF2_getErrorString(UF2_ErrorCode code)
     case PREFIX(canceled): return "Processing was canceled by a call to UF2_cancelCStream() or UF2_cancelDStream()";
     case PREFIX(buffer): return "Streaming progress halted due to buffer(s) full/empty";
     case PREFIX(timedOut): return "Wait timed out. Timeouts should be handled before errors using UF2_isTimedOut()";
+    case PREFIX(memLimit): return "Stream needs more memory than the decoder is allowed";
         /* following error codes are not stable and may be removed or changed in a future version */
     case PREFIX(maxCode):
     default: return notErrorCode;

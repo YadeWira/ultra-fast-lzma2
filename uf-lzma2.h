@@ -421,6 +421,22 @@ UF2LIB_API size_t UF2LIB_CALL UF2_freeDStream(UF2_DStream* fds);
  *  buffers plus the size of the compressed input for that amount of output. */
 UF2LIB_API void UF2LIB_CALL UF2_setDStreamMemoryLimitMt(UF2_DStream* fds, size_t limit);
 
+/*! UF2_setDStreamMemoryLimit() :
+ *  Sets a limit, in bytes, on the dictionary that the streaming decoder may reserve. The stream
+ *  header states a dictionary size, and the decoder allocates it before decoding any data, so a
+ *  few bytes of untrusted input can make it reserve gigabytes. When a stream declares a
+ *  dictionary above the limit, UF2_decompressStream() and UF2_initDStream_withProp() fail with
+ *  the UF2_error_memLimit code (uf2_errors.h) and nothing is allocated. 0, the default, means
+ *  no limit.
+ *  The limit is compared with the size stated in the header. The decoder's reservation is that
+ *  size rounded up to a multiple of 4 KiB (1 MiB from 4 MiB, 4 MiB from 1 GiB).
+ *  The limit covers the dictionary size only. The decoder's other memory is not counted: a
+ *  multithreaded stream reserves its own buffers and dictionaries, bounded by
+ *  UF2_setDStreamMemoryLimitMt(), and can use several times the dictionary size.
+ *  The setting stays in effect for every stream decoded with this object until it is changed.
+ *  The one-shot functions decode into the caller's buffer and reserve no dictionary. */
+UF2LIB_API void UF2LIB_CALL UF2_setDStreamMemoryLimit(UF2_DStream* fds, size_t limit);
+
 /*! UF2_setDStreamTimeout() :
  *  Sets a timeout in milliseconds. Zero disables the timeout. If a nonzero timout is set,
  *  UF2_decompressStream() may return a timeout code before decompression of the available data
@@ -450,6 +466,10 @@ UF2LIB_API void UF2LIB_CALL UF2_cancelDStream(UF2_DStream *fds);
 UF2LIB_API unsigned long long UF2LIB_CALL UF2_getDStreamProgress(const UF2_DStream * fds);
 
 /*===== Streaming decompression functions =====*/
+
+/* The streaming decoder reserves the dictionary stated in the stream header before it decodes
+ * any data: a few bytes of input can make it reserve gigabytes. Use
+ * UF2_setDStreamMemoryLimit() to bound it when the input is not trusted. */
 
 /*! UF2_initDStream() :
  *  Call this function before decompressing a stream. UF2_initDStream_withProp()

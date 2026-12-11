@@ -510,6 +510,53 @@ static void *cancelFromOtherThread(void *arg)
 }
 #endif
 
+/* ---------- memory ---------- */
+
+/* Large allocations (dictionaries) go through these, so that a test can see whether a stream
+ * made the decoder reserve anything. UF2_setLargeAllocator() only takes effect before the first
+ * allocation, so they are installed at the start of main() and stay for the whole run. */
+static size_t largeAllocs = 0;
+static size_t largeBytes = 0;
+
+static void *countingAlloc(size_t size)
+{
+    ++largeAllocs;
+    largeBytes += size;
+    return malloc(size);
+}
+
+static void countingFree(void *address)
+{
+    free(address);
+}
+
+/* The dictionary size that a property byte states. */
+static size_t dictSizeFromProp(unsigned char prop)
+{
+    prop &= 0x3F;
+    if (prop > 40)
+        return 0;
+    return prop == 40 ? (size_t)-1 : (((size_t)2 | (prop & 1)) << (prop / 2 + 11));
+}
+
+/* The dictionary size byte of the first block of an .xz stream, 0xFF if its filter is not a lone LZMA2. */
+static unsigned xzDictProp(buffer c)
+{
+    size_t q = 14;   /* after the header size byte and the block flags */
+    unsigned const flags = c.data[13];
+    if (c.size < 20 || (flags & 0x3C) || (flags & 0x03))
+        return 0xFF;
+    if (flags & 0x40)
+        while (c.data[q++] & 0x80)
+            ;
+    if (flags & 0x80)
+        while (c.data[q++] & 0x80)
+            ;
+    if (c.data[q] != 0x21 || c.data[q + 1] != 1)
+        return 0xFF;
+    return c.data[q + 2];
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -518,6 +565,9 @@ int main(int argc, char **argv)
     }
     /* unbuffered, so that a crash still shows how far the run got */
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* before the first allocation: the dictionaries are counted from here on */
+    if (UF2_isError(UF2_setLargeAllocator(countingAlloc, countingFree)))
+        FAIL("UF2_setLargeAllocator() failed");
     const char *const dir = argv[1];
     const char *const outDir = argc > 2 ? argv[2] : NULL;
 
@@ -976,6 +1026,113 @@ int main(int argc, char **argv)
         free(ref);
         free(out);
         free(orig.data);
+    }
+    {
+        /* The streaming decoder reserves the dictionary stated in the stream header before it
+         * decodes any data, so a few bytes of untrusted input can make it reserve gigabytes.
+         * UF2_setDStreamMemoryLimit() bounds it: a stream that declares a larger dictionary
+         * fails with UF2_error_memLimit before anything is allocated, and the limit stays in
+         * effect for the next streams of the same object. Without a limit nothing changes. */
+        static unsigned char empty2M[] = { 0x12, 0x00 };    /* a 2 MiB dictionary, then the end marker */
+        static unsigned char empty4G[] = { 0x28, 0x00 };    /* 4 GiB - 1, the largest there is */
+        buffer const small = makeInput(20000);
+        size_t const cap = small.size + 64;
+        size_t const bound = UF2_compressBound(small.size);
+        unsigned char *const out = malloc(cap);
+        unsigned char *const native = malloc(bound);
+        size_t const nativeSize = native ? UF2_compress(native, bound, small.data, small.size, 1) : 0;
+        buffer const xz = compressXz(small, 6, 4, 0, 1, 0);
+        unsigned const threads[] = { 1, 2 };
+        ++cases;
+        if (out == NULL || native == NULL || UF2_isError(nativeSize) || xz.data == NULL) {
+            FAIL("decoder memory limit: setup failed");
+        }
+        else {
+            buffer const c2M = { empty2M, sizeof(empty2M) };
+            buffer const c4G = { empty4G, sizeof(empty4G) };
+            buffer const cNative = { native, nativeSize };
+            size_t const nativeDict = dictSizeFromProp(native[0]);
+            size_t const xzDict = dictSizeFromProp((unsigned char)xzDictProp(xz));
+            if (nativeDict < 2 || xzDict < 2)
+                FAIL("decoder memory limit: unexpected dictionary size byte");
+            for (int t = 0; t < 2; ++t) {
+                UF2_DStream *const ds = UF2_createDStreamMt(threads[t]);
+                size_t const allocsBefore = largeAllocs;
+                size_t const bytesBefore = largeBytes;
+                size_t outSize = 0, r;
+
+                /* over the limit: refused, and nothing is reserved */
+                UF2_setDStreamMemoryLimit(ds, nativeDict - 1);
+                r = decodeStream(ds, cNative, out, cap, 4096, 4096, &outSize);
+                if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_memLimit)
+                    FAIL("decoder memory limit, %u thread(s): native stream gave %s, expected memLimit",
+                        threads[t], UF2_isError(r) ? UF2_getErrorName(r) : "no error");
+                UF2_setDStreamMemoryLimit(ds, xzDict - 1);
+                r = decodeStream(ds, xz, out, cap, 4096, 4096, &outSize);
+                if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_memLimit)
+                    FAIL("decoder memory limit, %u thread(s): .xz stream gave %s, expected memLimit",
+                        threads[t], UF2_isError(r) ? UF2_getErrorName(r) : "no error");
+                UF2_setDStreamMemoryLimit(ds, (size_t)64 << 10);
+                r = decodeStream(ds, c4G, out, cap, 64, 64, &outSize);
+                if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_memLimit)
+                    FAIL("decoder memory limit, %u thread(s): 4 GiB - 1 gave %s, expected memLimit",
+                        threads[t], UF2_isError(r) ? UF2_getErrorName(r) : "no error");
+                EXPECT_ERR("UF2_initDStream_withProp() with a 2 MiB dictionary and a 64 KiB limit",
+                    UF2_initDStream_withProp(ds, 0x12), UF2_error_memLimit);
+                if (largeAllocs != allocsBefore)
+                    FAIL("decoder memory limit, %u thread(s): %zu allocation(s) for streams over the limit",
+                        threads[t], largeAllocs - allocsBefore);
+
+                /* exactly the limit: decoded, and on one thread the reservation is that dictionary */
+                UF2_setDStreamMemoryLimit(ds, nativeDict);
+                r = decodeStream(ds, cNative, out, cap, 4096, 4096, &outSize);
+                if (r != 0 || outSize != small.size || memcmp(out, small.data, small.size))
+                    FAIL("decoder memory limit, %u thread(s): native stream at the limit: %s", threads[t],
+                        UF2_isError(r) ? UF2_getErrorName(r) : (r ? "unfinished" : "wrong output"));
+                if (threads[t] == 1 && (largeAllocs != allocsBefore + 1 || largeBytes - bytesBefore != nativeDict))
+                    FAIL("decoder memory limit: the native stream reserved %zu bytes in %zu allocation(s), expected one dictionary of %zu",
+                        largeBytes - bytesBefore, largeAllocs - allocsBefore, nativeDict);
+
+                /* the limit is still in effect for the next stream of the same object */
+                r = decodeStream(ds, c4G, out, cap, 64, 64, &outSize);
+                if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_memLimit)
+                    FAIL("decoder memory limit, %u thread(s): 4 GiB - 1 after the native stream gave %s, expected memLimit",
+                        threads[t], UF2_isError(r) ? UF2_getErrorName(r) : "no error");
+
+                /* the .xz path has its own check */
+                UF2_setDStreamMemoryLimit(ds, xzDict - 1);
+                r = decodeStream(ds, xz, out, cap, 4096, 4096, &outSize);
+                if (!UF2_isError(r) || UF2_getErrorCode(r) != UF2_error_memLimit)
+                    FAIL("decoder memory limit, %u thread(s): .xz stream gave %s, expected memLimit",
+                        threads[t], UF2_isError(r) ? UF2_getErrorName(r) : "no error");
+                UF2_setDStreamMemoryLimit(ds, xzDict);
+                r = decodeStream(ds, xz, out, cap, 4096, 4096, &outSize);
+                if (r != 0 || outSize != small.size || memcmp(out, small.data, small.size))
+                    FAIL("decoder memory limit, %u thread(s): .xz stream at the limit: %s", threads[t],
+                        UF2_isError(r) ? UF2_getErrorName(r) : (r ? "unfinished" : "wrong output"));
+
+                /* 0 removes it */
+                UF2_setDStreamMemoryLimit(ds, 0);
+                r = decodeStream(ds, c2M, out, cap, 64, 64, &outSize);
+                if (r != 0)
+                    FAIL("decoder memory limit, %u thread(s): 2 MiB stream without a limit: %s", threads[t],
+                        UF2_isError(r) ? UF2_getErrorName(r) : "unfinished");
+                UF2_freeDStream(ds);
+            }
+            /* a new stream object has no limit until one is set */
+            {
+                UF2_DStream *const ds = UF2_createDStream();
+                size_t outSize = 0;
+                size_t const r = decodeStream(ds, c2M, out, cap, 64, 64, &outSize);
+                if (r != 0)
+                    FAIL("decoder memory limit: 2 MiB stream on a new object: %s", UF2_isError(r) ? UF2_getErrorName(r) : "unfinished");
+                UF2_freeDStream(ds);
+            }
+        }
+        free(xz.data);
+        free(native);
+        free(out);
+        free(small.data);
     }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 

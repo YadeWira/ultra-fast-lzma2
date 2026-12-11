@@ -44,6 +44,7 @@ typedef enum {
   UF2_error_canceled                = 13,
   UF2_error_buffer                  = 14,
   UF2_error_timedOut                = 15,
+  UF2_error_memLimit                = 16,
   UF2_error_maxCode                 = 20  /* never EVER use this value directly, it can change in future versions! Use UF2_isError() instead */
 } UF2_ErrorCode;
 
