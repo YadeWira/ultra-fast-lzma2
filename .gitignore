@@ -23,6 +23,7 @@ fuzzer/fuzzer
 /uflzma2
 test/file_test
 fast-lzma2/test/file_test
+fast-lzma2/test/stream_init_test
 test/crc_check
 test/xz_check
 test/misaligned_crc
