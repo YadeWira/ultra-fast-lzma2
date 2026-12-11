@@ -61,6 +61,42 @@ earlier version was released in the 7-Zip forks linked above. The library is con
 However, no warranty or fitness for a particular purpose is expressed or implied.
 
 
+Changes in v1.2.1:
+
+- `FL2_decompressStream()` now checks the result of its initialisation. It used to
+  carry on after a rejected property byte or a failed dictionary allocation, with
+  an uninitialised decoder: a two byte stream with the hash flag and an invalid
+  dictionary size (`FF 00`, `FD 00`) dereferenced a NULL hash state and crashed,
+  and a stream whose dictionary could not be allocated was reported as a success
+  with no output. Both now return an error, and the property byte is validated
+  before the hash flag is set.
+- `FL2_decompressStream()` with a timeout no longer calls `FL2_cancelDStream()`
+  from inside its own worker when three calls in a row make no progress: the
+  cancel waits for the decompression thread to fall idle, which never happened
+  from within it, so the call never returned and freeing the stream hung. The
+  fourth call returns the buffer error.
+- `FL2_cancelDStream()` from another thread, while the caller waits in
+  `FL2_decompressStream()`, no longer blocks forever: the thread pool woke only
+  one waiter, and the caller's timeout wait took the wakeup. The pool now wakes
+  every waiter, and the cancel flags are atomic.
+- A NULL buffer with a non-zero size is rejected with an error code by every
+  entry point that takes buffers, instead of being dereferenced. A NULL buffer
+  with a zero size is still valid.
+- A native property byte with bit 6 set is rejected. No encoder writes it, and a
+  truncated `.xz` file that lost its first four bytes was read as an empty native
+  stream.
+- A failed one-shot compression ends its frame, so the context is not left with
+  its parameters locked and the next compression honours the level asked for.
+- The decoder no longer does pointer arithmetic on a NULL dictionary when nothing
+  was decoded (undefined behaviour, reported by UBSan).
+- macOS Intel (x86_64) is not supported: `make` stops with an error.
+- Build fixes: a `CFLAGS=` on the command line no longer drops the assembler
+  decoder or the export flags, a mingw compiler is treated as a Windows build,
+  and the test programs run through `$(RUN)` so that a cross build can be tested.
+- New test `test/stream_init_test`, run by `make test`.
+
+The compressed bytes are unchanged at every level from 1 to 10.
+
 Changes in v1.2.0:
 
 - Fixed a crash in `FL2_cancelDStream()`. A single-threaded stream has no
