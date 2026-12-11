@@ -104,6 +104,9 @@ UF2LIB_API size_t UF2LIB_CALL UF2_compressMt(void* dst, size_t dstCapacity,
  *  Call UF2_decompressMt() to use > 1 thread. Specify nbThreads = 0 to use all cores. The stream
  *  must contain dictionary resets to use multiple threads. These are inserted during compression by
  *  default. The frequency can be changed/disabled with the UF2_p_resetInterval parameter setting.
+ *  A native stream carries an optional xxhash of the decompressed data: bit 7 of its property byte
+ *  says whether one follows the end marker. A stream without it is decoded with no integrity check
+ *  (see UF2_p_doXXHash).
  *  @return : the number of bytes decompressed into `dst` (<= `dstCapacity`),
  *            or an errorCode if it fails (which can be tested using UF2_isError()). */
 UF2LIB_API size_t UF2LIB_CALL UF2_decompress(void* dst, size_t dstCapacity,
@@ -469,7 +472,9 @@ UF2LIB_API unsigned long long UF2LIB_CALL UF2_getDStreamProgress(const UF2_DStre
 
 /* The streaming decoder reserves the dictionary stated in the stream header before it decodes
  * any data: a few bytes of input can make it reserve gigabytes. Use
- * UF2_setDStreamMemoryLimit() to bound it when the input is not trusted. */
+ * UF2_setDStreamMemoryLimit() to bound it when the input is not trusted.
+ * The integrity check of a native stream is optional too: a stream whose property byte has bit 7
+ * clear carries no xxhash and is decoded without one (see UF2_p_doXXHash). */
 
 /*! UF2_initDStream() :
  *  Call this function before decompressing a stream. UF2_initDStream_withProp()
@@ -613,9 +618,15 @@ typedef enum {
                             /* or other containers which store the property byte elsewhere. */
                             /* A stream compressed under this setting cannot be decoded by this library. */
 #ifndef NO_XXHASH
-    UF2_p_doXXHash,         /* Calculate a 32-bit xxhash value from the input data and store it 
+    UF2_p_doXXHash,         /* Calculate a 32-bit xxhash value from the input data and store it
                              * after the stream terminator. The value will be checked on decompression.
                              * 0 = do not calculate; 1 = calculate (default) */
+                             /* The check is optional in the native framing: bit 7 of the property byte
+                              * says whether the xxhash follows the terminator, and a stream without it
+                              * is decoded with no integrity check at all. That is not a protection
+                              * against a modified stream: anyone who can change the data can clear the
+                              * bit or store a new hash. A caller that needs the data to have been
+                              * verified must check the hash itself. */
 #endif
     UF2_p_format,           /* Container written by compression, one-shot and streaming:
                              * UF2_format_native (default) - this library's own framing: a property byte,
