@@ -24,5 +24,8 @@ file_test : $(OBJ)
 stream_init_test : stream_init_test.o
 	$(CC) $(CFLAGS) -pthread -o stream_init_test$(EXT) stream_init_test.o $(LIB)
 
+repeat_boundary_test : repeat_boundary_test.o
+	$(CC) $(CFLAGS) -pthread -o repeat_boundary_test$(EXT) repeat_boundary_test.o $(LIB)
+
 clean:
-	rm -f file_test$(EXT) stream_init_test$(EXT) $(OBJ) stream_init_test.o
+	rm -f file_test$(EXT) stream_init_test$(EXT) repeat_boundary_test$(EXT) $(OBJ) stream_init_test.o repeat_boundary_test.o

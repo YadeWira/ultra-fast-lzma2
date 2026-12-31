@@ -132,6 +132,9 @@ test:libfast-lzma2
 	$(MAKE) -C ./test stream_init_test
 	$(RUN) test/stream_init_test
 	@echo "Streaming decoder property byte test completed."
+	$(MAKE) -C ./test repeat_boundary_test
+	$(RUN) test/repeat_boundary_test
+	@echo "Repeat at a block boundary test completed."
 
 .PHONY: clean
 clean:

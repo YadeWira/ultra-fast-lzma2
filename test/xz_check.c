@@ -27,6 +27,9 @@
 #include <string.h>
 #include "uf-lzma2.h"
 #include "uf2_errors.h"
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #ifndef UF2_SINGLETHREAD
 #include "uf2_threading.h"
 #if !defined(_WIN32)
@@ -1133,6 +1136,49 @@ int main(int argc, char **argv)
         free(native);
         free(out);
         free(small.data);
+    }
+    /* A two byte repeat that begins at the end of the first block and runs into the
+     * next one: the match finder left those positions with a length of 0, and
+     * compression never returned. Every start position around the boundary is
+     * tried, since the phase of the repeat decides which one is affected. */
+    {
+        size_t const M = (size_t)1 << 20;
+        size_t const size = 2 * M;
+        size_t const cap = UF2_compressBound(size) + 1024;
+        unsigned char *const in = malloc(size);
+        unsigned char *const comp = malloc(cap);
+        unsigned char *const back = malloc(size);
+        unsigned long long s = 0x9E3779B97F4A7C15ULL;
+        for (size_t i = 0; i < size; ++i) {
+            s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+            in[i] = (unsigned char)(s >> 56);
+        }
+        unsigned char *const saved = malloc(1024);
+        for (int offset = -4; offset <= 1; ++offset) {
+            unsigned char *const at = in + M + offset;
+            memcpy(saved, at, 602);
+            for (size_t i = 0; i < 601; ++i)
+                at[i] = (i & 1) ? '1' : ' ';
+            for (unsigned threads = 1; threads <= 4; threads += 3) {
+                ++cases;
+#if !defined(_WIN32)
+                alarm(300); /* a hang is the failure being tested for */
+#endif
+                size_t const c = UF2_compressMt(comp, cap, in, size, 1, threads);
+#if !defined(_WIN32)
+                alarm(0);
+#endif
+                size_t const d = UF2_isError(c) ? c : UF2_decompress(back, size, comp, c);
+                if (UF2_isError(d) || d != size || memcmp(back, in, size))
+                    FAIL("2 byte repeat across a block, offset %d, %u thread(s): %s", offset,
+                        threads, UF2_isError(d) ? UF2_getErrorName(d) : "wrong output");
+            }
+            memcpy(at, saved, 602);
+        }
+        free(saved);
+        free(in);
+        free(comp);
+        free(back);
     }
     printf("regressions: %d cases, %d failures\n", cases, failures);
 

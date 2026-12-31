@@ -61,8 +61,10 @@ static size_t RMF_handleRepeat2(RMF_builder* const tbl, const BYTE* const data_b
     i += (i & 1) ^ realign;
 
     ptrdiff_t const rpt_index = i;
-    /* No point if it's in the overlap region */
-    if (i >= (ptrdiff_t)start) {
+    /* No point if it's all in the overlap region. A repeat which begins there and
+     * continues beyond start must be filled in: nothing else sets those lengths,
+     * and the encoder never gets past a length of 0. */
+    if (last_2 >= (ptrdiff_t)start) {
         U32 len = depth + (data_block[last_2 + depth] == data_block[last_2]);
         /* Set matches at distance 2 and available length */
         for (i = last_2; i > rpt_index && len <= RADIX_MAX_LENGTH; i -= 2) {
