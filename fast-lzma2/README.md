@@ -45,7 +45,8 @@ Run `make` in the root directory to build the shared library, then `make install
 libfast-lzma2. Use `make test` to build the file compression tester and run it on a test file.
 
 On x86_64 and ARM64 the build uses Igor Pavlov's assembler LZMA decoder (`x86_64=0 arm64=0` forces the C
-one). On macOS (Apple Silicon) `make` links a `.dylib`; on Linux a `.so`.
+one). On Linux `make` links a `.so`. macOS (Apple Silicon) is supported in theory only and not tested;
+there `make` links a `.dylib`.
 
 The bench, fuzzer and test directories have makefiles for these programs. The CMake file present in earlier releases does not
 have an installation script so is not currently included.
@@ -60,6 +61,17 @@ The library has passed long periods of fuzz testing, and testing on file sets se
 earlier version was released in the 7-Zip forks linked above. The library is considered suitable for production environments.
 However, no warranty or fitness for a particular purpose is expressed or implied.
 
+
+Changes in v1.2.2:
+
+- Fixed a compression that never returned. A two byte repeat beginning at the end of one block and
+  running into the next left match lengths of zero in the match table, and the encoder could not get
+  past them. It depends only on the data, at any thread count, with one-shot and streaming compression.
+- macOS (Apple Silicon) is supported in theory only: it is not tested.
+- New test `test/repeat_boundary_test`, run by `make test`.
+
+The format is unchanged. The compressed bytes can differ only for data with such a repeat across a
+block boundary.
 
 Changes in v1.2.1:
 

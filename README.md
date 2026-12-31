@@ -58,7 +58,7 @@ side, in the framing, or in how the library is built.
 
 ## Install
 
-Six targets, each built and tested by CI on every push:
+Five targets, each built and tested by CI on every push:
 
 | System | Decoder | Build |
 | --- | --- | --- |
@@ -67,7 +67,9 @@ Six targets, each built and tested by CI on every push:
 | Linux ARM64 | assembler | `make check` under qemu |
 | Windows x64 | assembler | `make check` with mingw-w64 · Visual Studio solution |
 | Windows x86 (32-bit) | C | `make check` with mingw-w64 · Visual Studio solution |
-| macOS ARM64 | assembler | `make check` · `.dylib` |
+
+macOS on Apple Silicon (ARM64) is supported in theory only: the build is kept (`make` links a `.dylib`),
+but releases are not tested on it.
 
 From source:
 
@@ -165,7 +167,7 @@ system, the level and, if possible, the smallest input that reproduces it.
     make CC=aarch64-linux-gnu-gcc arm64=1   # cross-compile for ARM64
     make x86_64=0 arm64=0             # force the C decoder
 
-On macOS (Apple Silicon) `make` links a `.dylib` and uses the ARM64 assembler decoder. macOS Intel (x86_64)
+On macOS (Apple Silicon, untested) `make` links a `.dylib` and uses the ARM64 assembler decoder. macOS Intel (x86_64)
 is not supported: `make` stops with an error. The
 `fast-lzma2/` subdirectory has its own build and tests. Details in
 [Building](https://github.com/YadeWira/ultra-fast-lzma2/wiki/Building).
